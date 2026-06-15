@@ -124,6 +124,12 @@ got="$(roundtrip bpsk utf8 "$UMSG")"
 [ "$got" = "$UMSG" ] && ok "utf8 round-trip" || bad "utf8 round-trip (got: '$got')"
 
 # =============================================================================
+section "Forward error correction (--fec)"
+$OPENHAM_BIN tx -o "$TMP/fec.wav" -t "$MSG" -c S56SPZ -m bpsk --encoding huffman --fec >/dev/null 2>&1
+got="$($OPENHAM_BIN rx -i "$TMP/fec.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.*)/\1/p' | tail -1)"
+[ "$got" = "$MSG" ] && ok "bpsk --fec round-trip (auto-detected)" || bad "bpsk --fec round-trip (got: '$got')"
+
+# =============================================================================
 section "Live acquisition (transmission starts mid-stream)"
 if [ "$HAVE_PY" -eq 1 ]; then
     AMSG="CQ DE S56SPZ LIVE K"
