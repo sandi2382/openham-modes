@@ -130,10 +130,22 @@ impl Acquisition {
                     bits_to_bytes(&bits[start..])
                 };
                 if let Ok(frame) = Frame::from_bytes(&frame_bytes) {
-                    // Advance past the bits this frame consumed and keep scanning.
+                    // Plain (unprotected) frame. Advance past it and keep scanning.
                     i = start + frame.total_size() * 8;
                     frames.push(frame);
                     continue;
+                }
+                // Otherwise try a Reed-Solomon protected frame (the whole frame,
+                // header included, is FEC-encoded). This is what lets a frame
+                // survive bit errors in its header, not just its payload.
+                if let Ok(decoded) = crate::fec::rs_decode(&frame_bytes, crate::fec::DEFAULT_ECC) {
+                    if let Ok(frame) = Frame::from_bytes(&decoded) {
+                        let k = 255 - crate::fec::DEFAULT_ECC;
+                        let nblocks = (4 + frame.total_size()).div_ceil(k).max(1);
+                        i = start + nblocks * 255 * 8;
+                        frames.push(frame);
+                        continue;
+                    }
                 }
             }
             i += 1;
@@ -219,6 +231,37 @@ mod tests {
         let found = Acquisition::new().find_frames(&bits);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].payload, b"inverted payload");
+    }
+
+    #[test]
+    fn fec_frame_survives_errors_that_break_a_plain_frame() {
+        use crate::fec::{rs_encode, DEFAULT_ECC};
+        let frame = make_frame(b"this payload is Reed-Solomon protected");
+        let plain = bytes_to_bits(&add_preamble_sync(&frame.to_bytes()));
+        let fec = bytes_to_bits(&add_preamble_sync(&rs_encode(&frame.to_bytes(), DEFAULT_ECC)));
+
+        // One bit error in each of the first 14 bytes after the sync word. For a
+        // plain frame that corrupts the header (its checksum then fails); for a
+        // Reed-Solomon frame those are 14 byte errors, within the correction
+        // budget of one block (16).
+        let off = (PREAMBLE.len() + SYNC_WORD.len()) * 8;
+        let corrupt = |bits: &[u8]| -> Vec<u8> {
+            let mut b = bits.to_vec();
+            for j in 0..14 {
+                let idx = off + j * 8;
+                if idx < b.len() {
+                    b[idx] ^= 1;
+                }
+            }
+            b
+        };
+
+        // The plain frame is lost.
+        assert!(Acquisition::new().find_frames(&corrupt(&plain)).is_empty());
+        // The FEC frame is recovered intact.
+        let found = Acquisition::new().find_frames(&corrupt(&fec));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].payload, frame.payload);
     }
 
     #[test]

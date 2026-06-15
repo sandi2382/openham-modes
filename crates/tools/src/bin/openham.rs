@@ -113,6 +113,11 @@ pub struct TransmitConfig {
     #[arg(long)]
     pub snr_db: Option<f64>,
 
+    /// Protect the payload with Reed-Solomon FEC (more robust, larger signal).
+    /// The receiver detects and decodes it automatically.
+    #[arg(long)]
+    pub fec: bool,
+
     /// Sample rate in Hz
     #[arg(long, default_value = "48000")]
     pub sample_rate: f64,
@@ -508,7 +513,15 @@ impl TransmissionCoordinator {
         // 4. Modulate each frame, wrapped with a preamble + sync word so a live
         //    receiver can acquire it at an arbitrary point in the audio stream.
         for (i, frame) in frames.iter().enumerate() {
-            let frame_bytes = add_preamble_sync(&frame.to_bytes());
+            // With --fec, Reed-Solomon protect the whole frame (header included)
+            // so it survives bit errors anywhere; the receiver detects it
+            // automatically. Otherwise send the frame as-is.
+            let serialized = if self.config.fec {
+                openham_frame::fec::rs_encode(&frame.to_bytes(), openham_frame::fec::DEFAULT_ECC)
+            } else {
+                frame.to_bytes()
+            };
+            let frame_bytes = add_preamble_sync(&serialized);
             let mut frame_samples = Vec::new();
             
             // Add inter-frame spacing for multiple frames

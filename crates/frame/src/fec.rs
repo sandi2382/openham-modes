@@ -1,6 +1,79 @@
 //! Forward Error Correction (FEC) implementations
 
 use crate::{FrameError, Result};
+use reed_solomon::{Decoder, Encoder};
+
+/// Parity bytes per 255-byte Reed-Solomon block. 32 parity bytes (RS(255,223))
+/// corrects up to 16 byte errors per block, a ~14% overhead.
+pub const DEFAULT_ECC: usize = 32;
+
+/// Reed-Solomon encode arbitrary-length data into fixed 255-byte blocks. A 4-byte
+/// length prefix lets the decoder recover the exact original after correction and
+/// padding removal. `ecc` parity bytes per block correct up to `ecc/2` byte
+/// errors per block.
+pub fn rs_encode(data: &[u8], ecc: usize) -> Vec<u8> {
+    let k = 255 - ecc; // data bytes per block
+    let mut framed = Vec::with_capacity(4 + data.len());
+    framed.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    framed.extend_from_slice(data);
+    // Pad up to a whole number of k-byte blocks.
+    let pad = (k - framed.len() % k) % k;
+    framed.resize(framed.len() + pad, 0);
+
+    let enc = Encoder::new(ecc);
+    let mut out = Vec::with_capacity(framed.len() / k * 255);
+    for chunk in framed.chunks(k) {
+        out.extend_from_slice(&enc.encode(chunk)[..]); // chunk (k) + ecc = 255 bytes
+    }
+    out
+}
+
+/// Reed-Solomon decode and correct. Reads the length prefix from the first
+/// corrected block and consumes only as many blocks as that length needs, so it
+/// works on a stream that has trailing bytes after the FEC frame. Returns the
+/// recovered original data, or an error if a needed block exceeds the correction
+/// capability or the length is implausible.
+pub fn rs_decode(data: &[u8], ecc: usize) -> Result<Vec<u8>> {
+    let k = 255 - ecc;
+    let fail = |m: &str| FrameError::FecDecodingFailed { msg: m.to_string() };
+    if data.len() < ecc + 5 {
+        return Err(fail("Reed-Solomon data too short"));
+    }
+    let dec = Decoder::new(ecc);
+
+    // First block carries the 4-byte length prefix.
+    let first = dec
+        .correct(&data[..255.min(data.len())], None)
+        .map_err(|_| fail("uncorrectable Reed-Solomon block"))?;
+    let fd = first.data();
+    if fd.len() < 4 {
+        return Err(fail("Reed-Solomon block too small"));
+    }
+    let len = u32::from_be_bytes([fd[0], fd[1], fd[2], fd[3]]) as usize;
+    let total = 4 + len; // data bytes (before padding)
+    if total > data.len() {
+        return Err(fail("Reed-Solomon length exceeds available data"));
+    }
+    let nblocks = total.div_ceil(k).max(1);
+    if nblocks * 255 > data.len() {
+        return Err(fail("Reed-Solomon: not enough blocks for stated length"));
+    }
+
+    let mut framed = Vec::with_capacity(nblocks * k);
+    framed.extend_from_slice(&fd[..fd.len().min(k)]);
+    for b in 1..nblocks {
+        let block = &data[b * 255..(b + 1) * 255];
+        let c = dec
+            .correct(block, None)
+            .map_err(|_| fail("uncorrectable Reed-Solomon block"))?;
+        let chunk = c.data();
+        framed.extend_from_slice(&chunk[..chunk.len().min(k)]);
+    }
+    if 4 + len > framed.len() {
+        return Err(fail("Reed-Solomon length prefix out of range"));
+    }
+    Ok(framed[4..4 + len].to_vec())
+}
 
 /// Generic FEC encoder trait
 pub trait FecEncoder {
@@ -361,8 +434,42 @@ mod tests {
         
         let mut encoded = parity.encode(data).unwrap();
         encoded[0] ^= 0x01; // Introduce error
-        
+
         let result = parity.decode(&encoded);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn rs_round_trip_clean() {
+        for len in [0usize, 1, 10, 222, 223, 224, 500, 1000] {
+            let data: Vec<u8> = (0..len).map(|i| (i * 31 + 7) as u8).collect();
+            let encoded = rs_encode(&data, DEFAULT_ECC);
+            assert_eq!(rs_decode(&encoded, DEFAULT_ECC).unwrap(), data);
+        }
+    }
+
+    #[test]
+    fn rs_corrects_byte_errors() {
+        let data: Vec<u8> = (0..300u16).map(|i| i as u8).collect();
+        let mut encoded = rs_encode(&data, DEFAULT_ECC);
+        // Corrupt up to 16 bytes within each 255-byte block (the correction limit).
+        for (b, block) in encoded.chunks_mut(255).enumerate() {
+            for j in 0..16 {
+                let idx = (j * 13 + b) % block.len();
+                block[idx] ^= 0xA5;
+            }
+        }
+        assert_eq!(rs_decode(&encoded, DEFAULT_ECC).unwrap(), data);
+    }
+
+    #[test]
+    fn rs_reports_uncorrectable() {
+        let data: Vec<u8> = (0..100u16).map(|i| i as u8).collect();
+        let mut encoded = rs_encode(&data, DEFAULT_ECC);
+        // Corrupt more than ecc/2 bytes in the first block -> uncorrectable.
+        for idx in 0..20 {
+            encoded[idx] ^= 0xFF;
+        }
+        assert!(rs_decode(&encoded, DEFAULT_ECC).is_err());
     }
 }

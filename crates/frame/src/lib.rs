@@ -17,7 +17,7 @@ pub mod prelude {
     pub use crate::{
         frame::{Frame, FrameBuilder, FrameHeader},
         framing::{add_preamble_sync, bits_to_bytes, bytes_to_bits, Acquisition, PREAMBLE, SYNC_WORD},
-        fec::{FecEncoder, FecDecoder, ReedSolomon, Convolutional},
+        fec::{rs_decode, rs_encode, FecEncoder, FecDecoder, ReedSolomon, Convolutional, DEFAULT_ECC},
         interleave::{Interleaver, BlockInterleaver, ConvolutionalInterleaver},
         multimedia::{
             MultimediaHeader, MultimediaFrame, MediaType, CompressionType,
