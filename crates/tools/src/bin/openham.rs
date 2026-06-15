@@ -277,6 +277,11 @@ pub struct ListenConfig {
     /// Frequency scan range in Hz
     #[arg(long, default_value = "3000")]
     pub scan_range: f64,
+
+    /// Show an activity indicator when a transmission is detected but too weak
+    /// to decode (sync word found, no valid frame). Off by default.
+    #[arg(long)]
+    pub monitor: bool,
 }
 
 /// Analysis configuration
@@ -814,10 +819,14 @@ impl ReceptionCoordinator {
         })
     }
     
-    /// Receive and decode from samples
-    pub fn receive(&mut self, samples: &[Complex]) -> Result<Vec<DecodedMessage>> {
-        let mut decoded_messages = Vec::new();
-        
+    /// Receive and decode from samples. Also reports whether a transmission was
+    /// detected (sync word present) even when no frame could be decoded, so a
+    /// monitor can show weak/undecodable activity.
+    pub fn receive(&mut self, samples: &[Complex]) -> Result<ReceiveOutcome> {
+        let mut messages = Vec::new();
+        let mut sync_seen = false;
+        let mut best_quality = SignalQuality::default();
+
         info!("Processing {} samples with {} demodulators", samples.len(), self.demodulators.len());
 
         let encoding = self.config.encoding;
@@ -832,28 +841,39 @@ impl ReceptionCoordinator {
 
                     // Acquire frames from the demodulated bit stream: correlate
                     // the sync word at every bit offset, so a transmission that
-                    // started anywhere in the capture is located. (Re-expanding
-                    // the bytes to bits preserves the recovered bit sequence.)
+                    // started anywhere in the capture is located.
                     let bit_stream = bytes_to_bits(&demod_bytes);
-                    let frames = Acquisition::new().find_frames(&bit_stream);
+                    let acq = Acquisition::new();
+                    let frames = acq.find_frames(&bit_stream);
                     debug!("{} acquired {} frame(s)", name, frames.len());
 
-                    for frame in frames {
-                        let text = Self::decode_payload(
-                            &frame.payload,
-                            frame.header.frame_type,
-                            encoding,
-                        )?;
-                        let quality = demodulator.signal_quality();
-
-                        decoded_messages.push(DecodedMessage {
-                            modulation: name.clone(),
-                            text,
-                            frame_type: frame.header.frame_type,
-                            sequence: frame.header.sequence,
-                            signal_quality: quality,
-                            timestamp: std::time::SystemTime::now(),
-                        });
+                    if frames.is_empty() {
+                        // No decodable frame, but a sync word may still be
+                        // present (a transmission too weak to decode).
+                        if acq.sync_present(&bit_stream) {
+                            sync_seen = true;
+                            let q = demodulator.signal_quality();
+                            if q.snr_db > best_quality.snr_db {
+                                best_quality = q;
+                            }
+                        }
+                    } else {
+                        for frame in frames {
+                            let text = Self::decode_payload(
+                                &frame.payload,
+                                frame.header.frame_type,
+                                encoding,
+                            )?;
+                            let quality = demodulator.signal_quality();
+                            messages.push(DecodedMessage {
+                                modulation: name.clone(),
+                                text,
+                                frame_type: frame.header.frame_type,
+                                sequence: frame.header.sequence,
+                                signal_quality: quality,
+                                timestamp: std::time::SystemTime::now(),
+                            });
+                        }
                     }
                 },
                 Ok(()) => {
@@ -864,8 +884,12 @@ impl ReceptionCoordinator {
                 }
             }
         }
-        
-        Ok(decoded_messages)
+
+        Ok(ReceiveOutcome {
+            messages,
+            sync_seen,
+            best_quality,
+        })
     }
     
     /// Decode frame payload based on frame type and the configured text encoding.
@@ -933,6 +957,19 @@ pub struct DecodedMessage {
     pub sequence: u16,
     pub signal_quality: SignalQuality,
     pub timestamp: std::time::SystemTime,
+}
+
+/// Result of a receive pass: any fully decoded messages, plus a "transmission
+/// detected but undecodable" signal for the activity monitor.
+#[derive(Debug, Clone, Default)]
+pub struct ReceiveOutcome {
+    /// Frames that decoded into messages.
+    pub messages: Vec<DecodedMessage>,
+    /// A sync word was found but no frame decoded (a transmission is present
+    /// but too weak/corrupt to recover).
+    pub sync_seen: bool,
+    /// Best signal quality observed across demodulators on this pass.
+    pub best_quality: SignalQuality,
 }
 
 /// Interactive transmit: read a message per line from stdin and play each to the
@@ -1225,8 +1262,8 @@ fn main() -> Result<()> {
             
             let samples = read_wav_file(&config.input)?;
             let mut coordinator = ReceptionCoordinator::new(config.clone())?;
-            let messages = coordinator.receive(&samples)?;
-            
+            let messages = coordinator.receive(&samples)?.messages;
+
             if messages.is_empty() {
                 println!("No messages decoded");
             } else {
@@ -1288,6 +1325,9 @@ fn main() -> Result<()> {
             let max_samples = (config.sample_rate * 3.0) as usize;
             let mut rolling: Vec<Complex> = Vec::new();
             let mut silence = 0u32;
+            // For --monitor: show the "signal present but undecodable" indicator
+            // at most once per burst (reset when the band goes quiet).
+            let mut partial_shown = false;
 
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(250));
@@ -1307,6 +1347,7 @@ fn main() -> Result<()> {
                     silence += 1;
                     if silence >= 2 {
                         rolling.clear();
+                        partial_shown = false;
                     }
                     continue;
                 }
@@ -1318,9 +1359,9 @@ fn main() -> Result<()> {
                     rolling.drain(0..drop);
                 }
 
-                let messages = coordinator.receive(&rolling)?;
-                if !messages.is_empty() {
-                    for m in &messages {
+                let outcome = coordinator.receive(&rolling)?;
+                if !outcome.messages.is_empty() {
+                    for m in &outcome.messages {
                         let now = chrono::Local::now().format("%H:%M:%S");
                         println!(
                             "[{now}] {:>6} | SNR {:5.1} dB EVM {:4.1}% | {}",
@@ -1331,6 +1372,16 @@ fn main() -> Result<()> {
                         );
                     }
                     rolling.clear();
+                    partial_shown = false;
+                } else if config.monitor && outcome.sync_seen && !partial_shown {
+                    // A transmission is present (sync word found) but no frame
+                    // decoded — someone is sending, reception too weak/corrupt.
+                    let now = chrono::Local::now().format("%H:%M:%S");
+                    println!(
+                        "[{now}] {:>6} | SNR {:5.1} dB | ◌ receiving — too weak to decode",
+                        "signal", outcome.best_quality.snr_db
+                    );
+                    partial_shown = true;
                 }
             }
         },

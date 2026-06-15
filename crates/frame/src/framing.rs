@@ -152,6 +152,28 @@ impl Acquisition {
         }
         frames
     }
+
+    /// Whether the sync word (in either polarity) appears anywhere in the bit
+    /// stream within the error budget. True means a transmission is present even
+    /// if its frame cannot be decoded — useful for a "receiving but too weak"
+    /// activity indicator.
+    pub fn sync_present(&self, bits: &[u8]) -> bool {
+        let sync_bits = bytes_to_bits(&SYNC_WORD);
+        let sync_len = sync_bits.len();
+        if bits.len() < sync_len {
+            return false;
+        }
+        let inv: Vec<u8> = sync_bits.iter().map(|b| b ^ 1).collect();
+        for i in 0..=bits.len() - sync_len {
+            let w = &bits[i..i + sync_len];
+            let m = sync_bits.iter().zip(w).filter(|(a, b)| a != b).count() as u32;
+            let mi = inv.iter().zip(w).filter(|(a, b)| a != b).count() as u32;
+            if m <= self.max_sync_errors || mi <= self.max_sync_errors {
+                return true;
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -278,5 +300,47 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].payload, b"first");
         assert_eq!(found[1].payload, b"second frame");
+    }
+
+    #[test]
+    fn sync_present_detects_undecodable_transmission() {
+        // A frame whose payload is wrecked beyond recovery still carries an
+        // intact sync word: find_frames gives nothing, sync_present sees it.
+        let frame = make_frame(b"hello world this wont survive");
+        let mut bits = bytes_to_bits(&add_preamble_sync(&frame.to_bytes()));
+        let acq = Acquisition::new();
+        assert!(acq.sync_present(&bits), "clean sync should be detected");
+
+        // Corrupt many payload bits — enough to break the frame but not touch
+        // the sync word (which sits right after the preamble).
+        let sync_end = (PREAMBLE.len() + SYNC_WORD.len()) * 8;
+        for b in bits.iter_mut().skip(sync_end + 40).take(60) {
+            *b ^= 1;
+        }
+        assert!(
+            acq.find_frames(&bits).is_empty(),
+            "frame should be unrecoverable after heavy payload corruption"
+        );
+        assert!(
+            acq.sync_present(&bits),
+            "sync word should still be detected for the activity monitor"
+        );
+    }
+
+    #[test]
+    fn sync_present_detects_inverted_sync() {
+        // BPSK 180° ambiguity inverts every bit; the monitor must still fire.
+        let frame = make_frame(b"inverted");
+        let bits: Vec<u8> = bytes_to_bits(&add_preamble_sync(&frame.to_bytes()))
+            .iter()
+            .map(|b| b ^ 1)
+            .collect();
+        assert!(Acquisition::new().sync_present(&bits));
+    }
+
+    #[test]
+    fn sync_present_false_on_noise() {
+        let noise: Vec<u8> = (0..2000).map(|i| ((i * 37 + 11) % 2) as u8).collect();
+        assert!(!Acquisition::new().sync_present(&noise));
     }
 }
