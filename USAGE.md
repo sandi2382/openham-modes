@@ -1,403 +1,312 @@
-# OpenHam Digital Modes - Usage Guide
+# OpenHam Digital Modes — Usage Guide
 
 ## Overview
 
-OpenHam is a digital modes library for amateur radio, implementing stable modulation schemes (BPSK, FSK, AFSK, OFDM), text codecs, CW generation, and audio processing capabilities.
+OpenHam is an experimental digital-modes library for amateur radio. It provides
+several modulation schemes (BPSK, FSK, AFSK, PSK, QAM, OFDM and a few research
+modes), text codecs, optional Reed-Solomon forward error correction, CW/voice
+identification preambles, WAV file I/O, and live sound-card transmit/receive.
+
+Everything is driven by a single `openham` binary with subcommands.
 
 ## Disclaimer
 
-**THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.** The authors and contributors are not responsible for any issues, problems, interference, or damage that may result from the use of this software.
+**THIS SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTY OF ANY KIND.** The authors
+and contributors are not responsible for any issues, problems, interference, or
+damage that may result from the use of this software.
 
-- Users are solely responsible for ensuring compliance with local amateur radio regulations, licensing requirements, and band plans.
-- This is experimental software intended for research and educational purposes. Use at your own risk.
-- No guarantee is provided regarding signal quality, compatibility, or fitness for any particular purpose.
-- Always test thoroughly before using on-air and ensure proper amateur radio identification procedures.
+- Users are solely responsible for ensuring compliance with local amateur radio
+  regulations, licensing requirements, and band plans.
+- This is experimental software intended for research and educational purposes.
+  Use at your own risk.
+- No guarantee is provided regarding signal quality, compatibility, or fitness
+  for any particular purpose.
+- Always test thoroughly before using on-air and ensure proper amateur radio
+  identification procedures.
 
-## Quick Start
+## Mode status (what actually works)
 
-### Build the Project
+Reliability is honest, not aspirational. "File round-trip" means a clean WAV
+decodes back to the original text; "over-air" means it survives a real
+speaker→microphone or radio path.
+
+| Mode (`-m`)        | File round-trip | Over-air | Notes |
+|--------------------|:---------------:|:--------:|-------|
+| `bpsk`             | ✅ | ✅ **best** | Coherent BPSK with carrier phase + frequency recovery. The most robust mode; acquires mid-stream. |
+| `fsk`              | ✅ | ✅ good | Non-coherent mark/space energy detection. Robust. |
+| `afsk`             | ✅ | ⚠️ marginal | Bell-202 1200/2200 Hz. Decodes on a clean path; over-air the speaker/mic frequency response biases tone energy. |
+| `psk4` (QPSK)      | ✅ | ⚠️ fragile | Decodes clean files; sensitive to noise. |
+| `ofdm64`           | ✅ | ⚠️ fragile | 64-subcarrier OFDM; decodes clean files, loses frames under noise. |
+| `psk8`             | ❌ | ❌ | Transmits, but the demodulator does not reliably recover it yet. |
+| `qam16`, `qam64`   | ❌ | ❌ | Transmit only; RX not working yet. |
+| `ofdm128`          | ❌ | ❌ | Transmit only; RX not working yet. |
+| `chaos`, `freq-hop`, `rotating`, `waterfall` | ❌ | ❌ | Research/experimental; transmit only. |
+
+For practical contacts, use **bpsk** (first choice) or **fsk**.
+
+## Quick start
+
+### Build
 
 ```bash
 cargo build --release
 ```
 
-### Basic Usage
+The binary is `./target/release/openham`.
 
-The main tool is accessed via the `openham` binary with the following modes:
+### Subcommands
 
-- `tx` - Transmit data
-- `rx` - Receive data  
-- `generate` - Generate test signals
-- `info` - Display system information
+- `tx`       — transmit data (to a WAV file and/or the sound card)
+- `rx`       — decode a WAV file
+- `listen`   — continuous live decode from the sound card
+- `generate` — generate test signals
+- `analyze`  — (placeholder) signal analysis
+- `info`     — show capabilities (`--modulations`, `--encodings`, `--frames`, `--all`)
 
-## Transmission Examples
+Run `openham <subcommand> --help` for the full option list.
 
-### Basic Text Transmission
+## Transmit (`tx`)
+
+### Basic text transmission
 
 ```bash
-# BPSK transmission
+# BPSK (recommended) to a WAV file
 ./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk
 
-# FSK transmission
+# FSK
 ./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m fsk
 
-# AFSK transmission
+# AFSK (Bell-202)
 ./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m afsk
 
-# OFDM transmission
-./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m ofdm
+# OFDM (64 subcarriers)
+./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m ofdm64
 ```
 
-### File Input Transmission
+### Transmit from a file
 
 ```bash
-# Transmit from text file
 ./target/release/openham tx -o output.wav -f message.txt -c S56SPZ -m bpsk
 ```
 
-### Enhanced Features
+### Text encoding
+
+The encoding flag is `--encoding` and must match on the receiving side
+(except `auto` mode). Values: `raw`, `huffman` (default), `ascii`, `utf8`.
 
 ```bash
-# With CW preamble
-./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk --cw-preamble
+# Huffman (default): ham-radio-optimized canonical Huffman
+./target/release/openham tx -o output.wav -t "CQ DE S56SPZ" -c S56SPZ -m bpsk --encoding huffman
 
-# With pink noise squelch trigger
-./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk --pink-noise
-
-# High power transmission
-./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk --power 0.9
-
-# Combined features
-./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m fsk --cw-preamble --pink-noise
+# UTF-8 passthrough (full Unicode, no compression)
+./target/release/openham tx -o output.wav -t "Pozdrav 73" -c S56SPZ -m bpsk --encoding utf8
 ```
 
-### Text Codec Selection
+### Forward error correction (`--fec`)
+
+`--fec` protects the whole frame with Reed-Solomon coding. The signal is larger,
+but it survives a burst of byte errors that would otherwise break the frame. The
+receiver **auto-detects** FEC, so you do not need a matching flag on `rx`.
 
 ```bash
-# Use Huffman (default, UTF-8 safe canonical Huffman with ham radio tokens)
-./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk --text-codec huffman
-
-# Use ASCII (no compression)
-./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk --text-codec ascii
+./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk --fec
+./target/release/openham rx -i output.wav -m bpsk     # decodes with or without --fec
 ```
 
-### Voice Identification Preamble
+### Generating noisy test signals (`--snr-db`)
+
+Add calibrated AWGN to the output for testing robustness:
 
 ```bash
-# Prepend a pre-recorded WAV voice ID before data
-./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk --voice-id voice_id.wav
+./target/release/openham tx -o noisy.wav -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --snr-db 6
+./target/release/openham rx -i noisy.wav -m bpsk
 ```
 
-## Reception Examples
-
-### Basic Reception
+### Identification preambles
 
 ```bash
-# BPSK reception
-./target/release/openham rx -i signal.wav -o decoded.txt -m bpsk
+# CW identification before the data
+./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk --cw-preamble
 
-# FSK reception
-./target/release/openham rx -i signal.wav -o decoded.txt -m fsk
+# Custom CW text / speed / tone
+./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk \
+    --cw-preamble --cw-text "DE S56SPZ" --cw-wpm 18 --cw-freq 700
 
-# AFSK reception
-./target/release/openham rx -i signal.wav -o decoded.txt -m afsk
-
-# OFDM reception
-./target/release/openham rx -i signal.wav -o decoded.txt -m ofdm
+# Pre-recorded voice ID (WAV) before the data
+./target/release/openham tx -o output.wav -t "Hello" -c S56SPZ -m bpsk \
+    --voice-announce --voice-file voice_id.wav
 ```
 
-### Auto-Detection Mode
+### Sound-card transmit (live)
 
 ```bash
-# Automatically detect modulation type
-./target/release/openham rx -i signal.wav -o decoded.txt --auto-detect
+# Play the transmission out of the default output device (into a connected radio)
+./target/release/openham tx -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --play
 
-# Hint the text codec for decoding
-./target/release/openham rx -i signal.wav -o decoded.txt -m bpsk --text-codec huffman
+# Choose an output device
+./target/release/openham tx -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --play --device "USB Audio"
+
+# Interactive keyboard QSO: type a line, press Enter to send each
+./target/release/openham tx -c S56SPZ -m bpsk --play --interactive
 ```
 
-### Console Output
+`-o`/`--output` is optional when `--play` is given (and vice-versa); supply at
+least one.
+
+## Receive from a file (`rx`)
 
 ```bash
-# Output to console instead of file
+# Decode, printing to the console
 ./target/release/openham rx -i signal.wav -m bpsk
+
+# Decode and write the text to a file
+./target/release/openham rx -i signal.wav -m bpsk -o decoded.txt
+
+# Auto-detect the modulation (tries the supported demodulators)
+./target/release/openham rx -i signal.wav -m auto
 ```
 
-Note: When `-o` is used and exactly one message is decoded, the output file contains the raw decoded text without any prefixes or trailing whitespace, enabling exact round-trip comparisons.
+Notes:
+- `--encoding` must match the transmitter (default `huffman`).
+- When `-o` is used and exactly one message is decoded, the output file contains
+  the raw decoded text with no prefixes, for exact round-trip comparison.
+- Each decoded message prints a quality line (SNR / EVM) — see
+  [docs/signal-quality.md](docs/signal-quality.md).
 
-## Signal Generation
+## Continuous live decode (`listen`)
 
-### Test Signals
+`listen` decodes continuously from the sound card (or an input device).
+
+```bash
+# List available audio input devices
+./target/release/openham listen --list-devices
+
+# Listen on the default input, BPSK
+./target/release/openham listen -m bpsk
+
+# Try the supported demodulators at once
+./target/release/openham listen -m auto
+
+# Activity monitor: also flag transmissions that are present but too weak to
+# decode (sync word found, no valid frame). Off by default.
+./target/release/openham listen -m bpsk --monitor
+```
+
+Useful options: `--squelch <rms>` (skip near-silent input), `--input <device>`,
+`--sample-rate`, `--center-freq`, `--symbol-rate`, `--encoding`.
+
+See [docs/signal-quality.md](docs/signal-quality.md) for what `--monitor` prints.
+
+## Signal generation (`generate`)
 
 ```bash
 # Sine wave at 1000 Hz for 3 seconds
-./target/release/openham generate -o test_sine.wav -s sine -f 1000 -d 3
+./target/release/openham generate -o test_sine.wav -s sine --frequency 1000 -d 3
 
 # White noise for 2 seconds
 ./target/release/openham generate -o test_noise.wav -s noise -d 2
 
-# Frequency sweep from 500-2000 Hz for 5 seconds
-./target/release/openham generate -o test_sweep.wav -s sweep -f 500 -d 5
+# Frequency sweep / chirp
+./target/release/openham generate -o test_sweep.wav -s sweep --frequency 500 -d 5
 
-# Morse code test signal
-./target/release/openham generate -o test_morse.wav -s morse -f 600 -d 3
+# Two-tone and Morse test patterns
+./target/release/openham generate -o test_twotone.wav -s two-tone -d 2
+./target/release/openham generate -o test_morse.wav  -s morse --frequency 600 -d 3
 ```
 
-## Stable Features
+Signal types: `sine`, `noise`, `test-pattern`, `sweep`, `morse`, `two-tone`,
+`chirp`.
 
-### Modulation Schemes (100% Test Pass Rate)
+## Frame format
 
-#### BPSK (Binary Phase Shift Keying)
+A transmission is framed as:
 
-- Simple, robust modulation
-- Good for weak signal conditions
-- Binary data encoding
-- Complete TX/RX implementation
+```
+| Preamble (0x55 0x55 0x55 0x55) | Sync word (0x1A 0xCF 0xFC 0x1D) | Frame |
+```
 
-#### FSK (Frequency Shift Keying)  
-
-- Frequency-based modulation
-- Good noise immunity
-- Mark/space frequency shifting
-- Noncoherent energy detection
-
-#### AFSK (Audio FSK)
-
-- Audio frequency shift keying
-- Bell 202/103/VHF/HF profiles
-- Full compatibility with existing systems
-- Excellent noise immunity
-
-#### OFDM (Orthogonal Frequency Division Multiplexing)
-
-- Multi-carrier modulation
-- High spectral efficiency
-- Resilient to multipath fading
-- 64-point FFT with pilot equalization
-- Cyclic prefix correlation
-
-### Text Processing
-
-#### Huffman Codec
-
-- Canonical Huffman encoding
-- Ham radio token support (Q-codes, callsigns, abbreviations)
-- PUA sentinel markers for Unicode safety
-- Optimal compression for amateur radio text
-
-#### ASCII Codec
-
-- Passthrough for uncompressed text
-- Full UTF-8 Unicode support
-- Exact reconstruction guarantee
-
-### Audio Features
-
-- **CW/Morse Code Generation** - Complete International Morse Code support
-- **Voice announcements** - WAV file integration for station ID
-- **Pink noise generation** - Squelch triggering capability
-- **WAV file I/O** - Professional 48kHz 16-bit audio
-
-### Frame Handling
-
-- **Robust Sync Detection** - HDLC-like pattern [55 55 55 55 AA AA 7E 7E]
-- **Bit Alignment Tolerance** - 8-position scan with MSB/LSB fallback
-- **Inversion Detection** - Automatic polarity correction
-- **Exact Content Validation** - Zero-tolerance round-trip testing
-
-## Command Line Options
-
-### Global Options
-
-- `--help` - Show help information
-- `--version` - Show version information
-
-### Transmission Options
-
-- `-o, --output <FILE>` - Output WAV file (required)
-- `-t, --text <TEXT>` - Text to transmit
-- `-f, --file <FILE>` - File to transmit
-- `-c, --callsign <CALL>` - Station callsign
-- `-m, --modulation <MOD>` - Modulation type (bpsk, fsk, afsk, ofdm)
-- `--cw-preamble` - Add CW preamble
-- `--pink-noise` - Add pink noise trigger
-- `--power <LEVEL>` - Transmission power level (0.0-1.0)
-- `--voice-id <FILE>` - Voice announcement audio file (WAV)
-- `--text-codec <CODEC>` - Text codec (`huffman`, `ascii`)
-
-### Reception Options
-
-- `-i, --input <FILE>` - Input WAV file (required)
-- `-o, --output <FILE>` - Output text file (optional, defaults to console)
-- `-m, --modulation <MOD>` - Expected modulation type
-- `--auto-detect` - Automatically detect modulation
-- `--text-codec <CODEC>` - Hint text codec to attempt first when decoding
-
-### Signal Generation Options
-
-- `-o, --output <FILE>` - Output WAV file (required)
-- `-s, --signal <TYPE>` - Signal type (sine, noise, sweep, morse)
-- `-f, --frequency <HZ>` - Frequency in Hz
-- `-d, --duration <SEC>` - Duration in seconds
+- The **preamble** provides bit timing; the **sync word** (CCSDS) marks the
+  frame start.
+- The receiver correlates the sync word at every bit offset, tolerating up to 4
+  bit errors, and is **inversion-tolerant** (it handles the 180° BPSK phase
+  ambiguity automatically).
+- The **frame** is an 8-byte header (type, sequence, payload length, flags,
+  checksum) followed by the payload. With `--fec`, the whole frame is
+  Reed-Solomon encoded and transparently decoded on receive.
 
 ## Testing
 
-### Comprehensive Test Suite
-
-Run the complete test suite:
-
 ```bash
-# Linux/macOS/WSL
+# Full suite: Rust tests + end-to-end CLI checks
 ./test_openham.sh
-
-# Windows
-test_openham.bat
 ```
 
-The test suite validates:
+The script builds release, runs `cargo test --workspace`, then exercises the CLI
+across modes × encodings, sample rates, UTF-8, `--fec`, live mid-stream
+acquisition, the sound-card smoke paths, and error handling.
 
-- All 4 stable modulation schemes (BPSK, FSK, AFSK, OFDM)
-- Text codecs (Huffman and ASCII)
-- Round-trip testing with exact content matching
-- Enhanced features (CW preambles, pink noise, voice ID)
-- Auto-detection capability
-- Grid testing across modulation × codec × options matrix
-
-### Manual Testing
+Targeted runs:
 
 ```bash
-# Test TX/RX cycle
-./target/release/openham tx -o test.wav -t "Test message" -c S56SPZ -m bpsk
-./target/release/openham rx -i test.wav -m bpsk
-
-# Test auto-detection
-./target/release/openham tx -o test_auto.wav -t "Auto test" -c S56SPZ -m fsk
-./target/release/openham rx -i test_auto.wav --auto-detect
+cargo test --workspace
+cargo test -p openham-modem --test ber_sweep -- --nocapture     # BPSK BER vs theory
 ```
 
-## Technical Specifications
+## Command-line reference
 
-### Audio Parameters
+Use `--help` on any subcommand for the authoritative, current list:
 
-- **Sample Rate**: 48 kHz (configurable)
-- **Bit Depth**: 16-bit PCM
-- **Channels**: Mono
-- **Format**: WAV (uncompressed)
+```bash
+./target/release/openham --help
+./target/release/openham tx --help
+./target/release/openham rx --help
+./target/release/openham listen --help
+```
 
-### Modulation Parameters
+### Global flags (per subcommand)
 
-#### BPSK
+- `-v, --verbose` — verbose output
+- `--debug` — debug logging (or set `RUST_LOG=debug`)
 
-- Symbol rate: 125 baud (configurable)
-- Carrier frequency: 1500 Hz (configurable)
-- Phase shift: 0°/180°
+## Technical parameters
 
-#### FSK
+### Audio
 
-- Symbol rate: 125 baud (configurable)
-- Mark frequency: 1615 Hz (configurable)
-- Space frequency: 1385 Hz (configurable)
-- Frequency shift: 230 Hz
+- Sample rate: 48 kHz default (`--sample-rate`)
+- 16-bit PCM, mono WAV
 
-#### AFSK
+### Defaults
 
-- Bell 202: 1200 baud, 1200/2200 Hz
-- Bell 103: 300 baud, 1070/1270 Hz  
-- VHF: 1200 baud, 1200/2200 Hz
-- HF: 300 baud, 1600/1800 Hz
+| Mode | Symbol rate | Carrier / tones |
+|------|-------------|-----------------|
+| BPSK | 125 baud | 1500 Hz carrier, 0°/180° |
+| FSK  | 125 baud | 1385/1615 Hz (230 Hz shift) |
+| AFSK | 1200 baud | Bell-202: 1200/2200 Hz |
+| OFDM64 | — | 64 subcarriers with pilot equalization |
 
-#### OFDM
-
-- Subcarriers: 64 (with pilot equalization)
-- Cyclic prefix: For multipath resilience
-- Pilot tones: Channel equalization
-- Guard interval: Inter-symbol interference protection
-
-### Performance Characteristics
-
-- **Test Results**: 100% pass rate for all stable modes
-- **Sensitivity**: Optimized for weak signal detection
-- **Bandwidth**: Efficient spectral usage
-- **Throughput**: Variable based on modulation and conditions
+(Symbol rate and center frequency are configurable with `--symbol-rate` and
+`--center-freq`.)
 
 ## Troubleshooting
 
-### Common Issues
+- **Build errors** — ensure the Rust toolchain is current (`rustup update`).
+- **Nothing decodes** — confirm `-m` and `--encoding` match the transmitter, or
+  use `-m auto`. Check the SNR/EVM line; weak signals may need `--fec`.
+- **A mode "doesn't work"** — check the mode-status table above; only
+  bpsk/fsk/afsk/psk4/ofdm64 decode, and only bpsk/fsk are robust over-air.
+- **No audio on `listen`/`--play`** — run `listen --list-devices`, pick the right
+  device with `--input`/`--device`, and check OS audio routing.
 
-1. **Build errors**: Ensure Rust toolchain is up to date
-2. **Audio issues**: Check file paths and audio format
-3. **Modulation detection**: Try manual mode selection
-4. **File permissions**: Ensure read/write access to directories
-
-### Debug Mode
-
-```bash
-# Enable debug logging
-RUST_LOG=debug ./target/release/openham tx -o output.wav -t "Debug test" -c S56SPZ -m bpsk
-```
-
-### Verbose Output
+### Debug / verbose
 
 ```bash
-# Verbose operation information  
-./target/release/openham -v tx -o output.wav -t "Verbose test" -c S56SPZ -m bpsk
+RUST_LOG=debug ./target/release/openham tx -o output.wav -t "Debug" -c S56SPZ -m bpsk
+./target/release/openham -v rx -i signal.wav -m bpsk    # if -v precedes the subcommand
 ```
 
-### Stable vs Experimental Features
+## See also
 
-### ✅ Stable (100% Test Pass Rate - Ready for Use)
-
-- **BPSK, FSK, AFSK, OFDM** - Complete TX/RX implementation with robust sync detection
-- **Huffman and ASCII codecs** - Full round-trip validation with exact content matching
-- **CW generation** - Complete International Morse Code support
-- **Audio processing** - Professional WAV I/O (48kHz 16-bit)
-- **CLI interface** - Complete command system with all stable features
-- **Enhanced features** - CW preambles, pink noise triggers, voice ID, power control
-
-### ⚠️ Experimental (Partial Implementation - Use with Caution)
-
-- **PSK variants** - Available as `--modulation psk` with `--psk-type` options:
-  - `bpsk` - Basic PSK (use `--modulation bpsk` instead for stable version)
-  - `qpsk` - QPSK (TX working, RX has punctuation handling issues)
-  - `8psk` - 8-PSK (TX working, RX has minor decoding issues)
-  - `16psk` - 16-PSK (TX working, RX missing some characters)
-
-- **QAM modes** - Available as `--modulation qam` with `--qam-type` options:
-  - `16`, `64`, `256`, `1024` - All orders (TX working, RX sync detection failures)
-
-- **Experimental schemes** - Available as `--modulation experimental`:
-  - Research implementations (not recommended for practical use)
-
-### Usage Recommendations
-
-**For practical on-air use**, stick to the stable modes:
-
-```bash
-# Recommended stable modes
-./target/release/openham tx -o signal.wav -t "Message" -c CALL -m bpsk
-./target/release/openham tx -o signal.wav -t "Message" -c CALL -m fsk  
-./target/release/openham tx -o signal.wav -t "Message" -c CALL -m afsk
-./target/release/openham tx -o signal.wav -t "Message" -c CALL -m ofdm
-```
-
-**For experimental work** (test mode only):
-
-```bash
-# PSK variants (experimental)
-./target/release/openham tx -o signal.wav -t "Test" -c CALL -m psk --psk-type qpsk
-
-# QAM variants (experimental) 
-./target/release/openham tx -o signal.wav -t "Test" -c CALL -m qam --qam-type 16
-```
-
-## Contributing
-
-See `CONTRIBUTING.md` for development guidelines and contribution procedures.
-
-## License
-
-See `LICENSE` file for licensing information.
-
-## Architecture
-
-See `docs/ARCHITECTURE.md` for detailed technical architecture information.
+- [README.md](README.md) — project overview and policy
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — technical architecture
+- [docs/signal-quality.md](docs/signal-quality.md) — SNR/EVM and noise behaviour
+- [specs/ohm-text-v1.md](specs/ohm-text-v1.md) — text-mode specification

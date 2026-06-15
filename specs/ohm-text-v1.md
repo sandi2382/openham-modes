@@ -6,15 +6,21 @@ OpenHam Text Mode v1 (ohm.text.v1) is a simple, robust text communication mode f
 
 ## Design Goals
 
-- **Robust modulation**: Multiple stable schemes (BPSK, FSK, AFSK, OFDM)
-- **Efficient text encoding**: Ham radio optimized Huffman compression
-- **Amateur radio compliance**: No encryption, clear station identification
-- **Simple implementation**: Straightforward to implement and decode
-- **Proven reliability**: 100% test pass rate for stable components
+- **Robust modulation**: BPSK and FSK are the robust, recommended carriers;
+  AFSK, PSK4, and OFDM64 are also supported
+- **Efficient text encoding**: ham-radio-optimized Huffman compression
+- **Optional FEC**: whole-frame Reed-Solomon, auto-detected on receive
+- **Amateur radio compliance**: no encryption, clear station identification
+- **Simple implementation**: straightforward to implement and decode
 
 ## Technical Parameters
 
-### Modulation Schemes (All Stable)
+### Modulation Schemes
+
+Robust and recommended: **BPSK** (best) and **FSK**. Also supported but less
+robust: **AFSK**, **PSK4** (QPSK), **OFDM64**. See
+[../docs/signal-quality.md](../docs/signal-quality.md) for measured noise
+behaviour and [../USAGE.md](../USAGE.md) for the full mode-status table.
 
 #### BPSK (Binary Phase Shift Keying)
 - **Symbol rate**: 125 baud (configurable)
@@ -42,24 +48,30 @@ OpenHam Text Mode v1 (ohm.text.v1) is a simple, robust text communication mode f
 
 ### Frame Structure
 
-#### Sync Pattern
+#### Preamble + Sync Word
 ```text
-0x55 0x55 0x55 0x55 0xAA 0xAA 0x7E 0x7E
+Preamble:  0x55 0x55 0x55 0x55     (bit timing)
+Sync word: 0x1A 0xCF 0xFC 0x1D     (CCSDS, frame start)
 ```
-Standard HDLC-like synchronization sequence providing:
-- **Bit synchronization**: Alternating 0x55 patterns
-- **Polarity detection**: 0xAA for inversion detection  
-- **Frame start**: 0x7E markers for frame boundary
+- **Bit synchronization**: alternating `0x55` preamble.
+- **Frame start**: the CCSDS sync word `0x1A 0xCF 0xFC 0x1D`.
 
 #### Frame Format
 ```text
-| Sync (8 bytes) | Payload (variable) |
+| Preamble (4 B) | Sync word (4 B) | Header (8 B) | Payload (variable) |
 ```
 
-Simple framing with:
-- **Robust sync detection**: 8-position bit alignment scan
-- **Inversion tolerance**: Automatic polarity correction
-- **Variable payload**: Text-dependent length
+The header is: frame type (1 B), sequence (2 B), payload length (2 B), flags
+(1 B), checksum (2 B).
+
+Acquisition:
+- **Robust sync detection**: the sync word is correlated at every bit offset,
+  tolerating up to 4 bit errors, so a transmission starting anywhere in a live
+  stream is located.
+- **Inversion tolerance**: automatic polarity correction (BPSK 180° ambiguity).
+- **Optional FEC**: with `--fec` the whole frame is Reed-Solomon encoded
+  (RS(255, 223), 32 ECC bytes) and transparently decoded on receive.
+- **Variable payload**: text-dependent length.
 
 ## Text Encoding
 
@@ -148,19 +160,25 @@ pub struct OhmTextV1 {
 
 ### Test Coverage
 
-Current implementation provides **100% test pass rate** for:
-- All stable modulation schemes (BPSK, FSK, AFSK, OFDM)
-- Text codecs (Huffman and ASCII)
-- Round-trip transmission and reception
-- Enhanced features (CW, pink noise, voice ID)
+The test suite (`cargo test --workspace` plus `test_openham.sh`) covers:
+- Clean round-trip for the decoding modes (BPSK, FSK, AFSK, PSK4, OFDM64)
+  across all text codecs (raw/huffman/ascii/utf8).
+- Round-trip **under noise** with deterministic seeds, and BER/FER-vs-SNR
+  sweeps with a BPSK-vs-theory reference.
+- Live mid-stream acquisition (a transmission starting at an arbitrary offset).
+- `--fec` round-trip with transparent auto-detection.
+- Sound-card smoke paths and CLI error handling.
+
+Reliability is reported as measured BER/FER vs SNR rather than a blanket pass
+rate; see [../docs/signal-quality.md](../docs/signal-quality.md).
 
 ### Test Cases
 
-Available in test suite:
-- **Grid testing**: 48 combinations of modulation × codec × options
-- **Round-trip validation**: Exact content matching
-- **Auto-detection**: Multi-demodulator testing
-- **Edge cases**: Error handling and recovery
+Available in the suite:
+- **Grid testing**: modulation × codec × options matrix
+- **Round-trip validation**: exact content matching
+- **Auto-detection**: multi-demodulator testing
+- **Edge cases**: error handling and recovery
 
 ## On-Air Protocol
 
@@ -180,15 +198,15 @@ Recommended preamble sequence:
 
 ## Current Status
 
-### ✅ Stable Implementation
-- **BPSK, FSK, AFSK, OFDM**: 100% test pass rate
-- **Text codecs**: Huffman and ASCII fully working
-- **CLI tool**: Complete implementation
-- **Round-trip testing**: Exact match validation
+### ✅ Working
+- **BPSK, FSK**: robust, recommended (including live mid-stream acquisition).
+- **AFSK, PSK4, OFDM64**: decode clean files; fragile/marginal under noise.
+- **Text codecs**: raw/huffman/ascii/utf8, exact round-trip.
+- **FEC**: whole-frame Reed-Solomon, transparent auto-detect.
+- **CLI tool**: tx/rx/listen/generate/info.
 
-### ⚠️ Experimental Features
-- **PSK variants**: QPSK/8PSK/16PSK (TX working, RX issues)
-- **QAM modes**: 16/64/256/1024-QAM (TX working, sync failures)
+### ⚠️ Transmit-only / experimental (RX not reliable yet)
+- **PSK8**, **QAM16/QAM64**, **OFDM128**, and research modes.
 
 ## Usage Examples
 
@@ -197,14 +215,17 @@ Recommended preamble sequence:
 # BPSK with Huffman compression
 ./openham tx -o signal.wav -t "Hello from S56SPZ" -c S56SPZ -m bpsk
 
-# OFDM with ASCII encoding
-./openham tx -o signal.wav -t "Test message" -c S56SPZ -m ofdm --text-codec ascii
+# OFDM64 with ASCII encoding
+./openham tx -o signal.wav -t "Test message" -c S56SPZ -m ofdm64 --encoding ascii
+
+# Add Reed-Solomon FEC (auto-detected on receive)
+./openham tx -o signal.wav -t "Test message" -c S56SPZ -m bpsk --fec
 ```
 
 ### Reception
 ```bash
 # Auto-detection
-./openham rx -i signal.wav --auto-detect
+./openham rx -i signal.wav -m auto
 
 # Specific modulation
 ./openham rx -i signal.wav -m bpsk -o decoded.txt
@@ -219,7 +240,7 @@ Recommended preamble sequence:
 
 ---
 
-**Status**: Stable implementation - ready for use  
-**Version**: 1.0  
-**Test Status**: 100% pass rate for stable features  
+**Status**: Experimental — BPSK/FSK usable on-air; other modes vary (see table)  
+**Version**: 1.0 (draft)  
+**Test Status**: measured BER/FER vs SNR; see docs/signal-quality.md  
 **Contact**: See repository for current maintainers

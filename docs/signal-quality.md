@@ -46,12 +46,29 @@ length.
 | **psk4**  | not robust | Decodes clean but fails under even mild noise. |
 | **ofdm64**| not robust | Decodes clean but loses ~⅓ of frames at 25 dB. |
 
-There is **no forward error correction yet**, so these are raw-channel figures.
-FEC (planned) will substantially lower the required SNR.
+These are **raw-channel figures without FEC**. Adding `--fec` (whole-frame
+Reed-Solomon) lets a frame survive a burst of byte errors that would otherwise
+break it, lowering the SNR needed for a reliable decode at the cost of a longer
+transmission. The receiver detects and decodes FEC automatically.
 
 **Recommendation for on-air use:** prefer **bpsk** or **fsk**. They are the only
 modes that are both robust to noise and able to acquire a transmission at an
 arbitrary point in a live audio stream.
+
+## Detecting weak / undecodable activity (`listen --monitor`)
+
+In continuous `listen` mode, pass `--monitor` to get an activity indicator when
+a transmission is present but too weak or corrupt to fully decode. The receiver
+correlates the sync word at every bit offset (tolerating up to 4 bit errors); if
+it finds the sync word but no valid frame follows, it prints, once per burst:
+
+```
+[14:32:01 signal | SNR  12.3 dB | ◌ receiving — too weak to decode
+```
+
+This tells you *someone is transmitting and you're almost copying them* — useful
+for nudging antenna/gain or asking for a repeat. It is off by default so a quiet
+band stays quiet; the indicator resets after the band goes silent.
 
 ## Measuring it yourself
 

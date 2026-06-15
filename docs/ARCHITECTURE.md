@@ -1,97 +1,111 @@
 # Architecture Overview
 
-This document describes the modular architecture and the responsibilities of each component in the OpenHam digital modes library.
+This document describes the modular architecture and the responsibilities of
+each component in the OpenHam digital modes library. It reflects the **current,
+measured** state of the code, not aspirational claims.
 
 ## High-Level Layers
 
 ### Audio I/O Layer
-- **WAV file I/O**: Read and write 48kHz 16-bit PCM audio files
-- **Professional audio processing**: High-quality signal generation and analysis
-- **No hardware dependencies**: Pure software implementation for portability
+- **WAV file I/O**: read and write 48 kHz 16-bit PCM audio files.
+- **Live sound-card I/O** (via `cpal`): `tx --play`, continuous `listen`, and
+  device enumeration (`listen --list-devices`).
 
-### Modem / DSP Layer (crates/core, crates/modem)
-- **Core DSP primitives**: FFT operations, filtering, buffering, resampling
-- **Stable modulation schemes**:
-  - BPSK: Binary Phase Shift Keying with robust sync detection
-  - FSK: Frequency Shift Keying with noncoherent energy detection  
-  - AFSK: Audio FSK with Bell 202/103/VHF/HF profile support
-  - OFDM: Orthogonal Frequency Division Multiplexing with pilot equalization
-- **Experimental schemes** (partial implementation):
-  - PSK variants (QPSK, 8PSK, 16PSK)
-  - QAM modes (16/64/256/1024-QAM)
+### Core DSP Layer (crates/core)
+- **DSP primitives**: FFT, FIR/IIR filtering, sample buffers, resampling.
+- **Channel simulation** (`core::channel`): AWGN at a target SNR / Eb-N0 with a
+  seedable RNG, carrier frequency and phase offset, and multipath — used to make
+  reliability measurable and deterministic in tests.
+- **Metrics** (`core::metrics`): BER/FER counting, SNR and Eb-N0 sweeps, and a
+  BPSK BER-vs-theory reference.
+
+### Modem Layer (crates/modem)
+- **Working modulation schemes** (decode end-to-end):
+  - BPSK — coherent, with carrier phase recovery (squaring) and carrier
+    **frequency-offset** tracking; the most robust mode.
+  - FSK — non-coherent mark/space energy detection.
+  - AFSK — Bell-202 (1200/2200 Hz); decodes on a clean path, marginal over-air.
+  - PSK4 (QPSK) and OFDM64 — decode clean files, fragile under noise.
+- **Transmit-only / experimental** (modulate but RX not reliable yet):
+  - PSK8, QAM16/QAM64, OFDM128, and the research modes (chaos, freq-hop,
+    rotating, waterfall).
+- **Signal quality** (`SignalQuality`): EVM for the constellation modes,
+  energy-discrimination SNR for the frequency modes.
 
 ### Codecs Layer (crates/codecs)
-- **Text codecs**:
-  - Huffman codec with ham radio token support (Q-codes, abbreviations)
-  - ASCII codec for uncompressed text
-  - UTF-8 Unicode support with exact reconstruction
-- **Audio utilities**:
-  - CW/Morse code generation with configurable WPM
-  - Voice announcement integration (WAV file playback)
-  - Pink noise generation for squelch triggering
+- **Text codecs**: `raw`, `huffman` (ham-radio-optimized canonical Huffman with
+  Q-code/abbreviation tokens), `ascii`, `utf8` — all with exact round-trip.
+- **Audio utilities**: CW/Morse generation (configurable WPM/tone), voice-ID WAV
+  playback, and noise generation for squelch triggering.
 
-### Frame Handling (crates/frame)
-- **Sync detection**: HDLC-like pattern [55 55 55 55 AA AA 7E 7E]
-- **Bit alignment tolerance**: 8-position scan with MSB/LSB fallback
-- **Inversion detection**: Automatic polarity correction
-- **Simple framing**: Basic container for payload data
+### Frame Layer (crates/frame)
+- **Framing**: preamble `0x55 0x55 0x55 0x55` + CCSDS sync word
+  `0x1A 0xCF 0xFC 0x1D`, followed by an 8-byte header (type, sequence, payload
+  length, flags, checksum) and the payload.
+- **Acquisition**: correlates the sync word at every bit offset, tolerating up to
+  4 bit errors, with automatic **inversion (polarity) detection** for the BPSK
+  180° ambiguity. A `sync_present()` check backs the `listen --monitor` activity
+  indicator (transmission detected but undecodable).
+- **Forward error correction**: whole-frame Reed-Solomon over GF(256)
+  (`reed-solomon` crate, RS(255, 223) with 32 ECC bytes). Enabled with `tx
+  --fec`; the receiver **auto-detects** and decodes it transparently.
+- **Interleaving** and **multimedia framing** modules exist for future use.
 
 ### Tools & CLI (crates/tools)
-- **Unified CLI tool** (`openham`): TX/RX/generate/info modes
-- **Auto-detection**: Multi-demodulator signal identification
-- **Enhanced features**: CW preambles, pink noise, voice ID, power control
-- **Configuration management**: Flexible parameter handling
+- **Unified CLI** (`openham`): `tx`, `rx`, `listen`, `generate`, `analyze`
+  (placeholder), `info`.
+- **Auto-detection**: `-m auto` tries the supported demodulators.
+- **Preambles & options**: CW/voice ID, power/padding control, `--snr-db` test
+  noise, `--fec`, `--monitor`.
 
 ## Current Implementation Status
 
-### ✅ Stable Components (100% Test Pass Rate)
-- BPSK, FSK, AFSK, OFDM modulation schemes
-- Huffman and ASCII text codecs
-- CW generation and audio utilities
-- Frame sync detection and handling
-- Unified CLI tool with full feature set
-- Comprehensive test suite (98 test cases)
+### ✅ Working and tested
+- BPSK and FSK — robust, including live mid-stream acquisition; recommended for
+  on-air use.
+- AFSK, PSK4, OFDM64 — decode clean files; fragile or marginal under
+  noise/over-air.
+- Text codecs (raw/huffman/ascii/utf8) with exact round-trip.
+- Whole-frame Reed-Solomon FEC with transparent auto-detect.
+- Channel-simulation + BER/FER metrics backbone; CLI round-trips, live
+  acquisition, and sound-card smoke paths covered by `test_openham.sh`.
 
-### ⚠️ Experimental Components (Partial Implementation)
-- PSK variants (TX working, RX issues)
-- QAM modes (TX working, sync failures)
-- Advanced FEC (basic framework only)
+### ⚠️ Experimental / transmit-only
+- PSK8, QAM16/QAM64, OFDM128 — transmit, but RX does not reliably decode yet.
+- Research modes (chaos, freq-hop, rotating, waterfall).
 
-### ❌ Not Implemented
-- Hardware/SDR integration
-- Voice codecs
-- Plugin architecture with WASM
-- Network protocols
-- GUI applications
+### ❌ Not implemented
+- Hardware/SDR integration beyond sound-card audio.
+- Voice codecs (Opus stub only).
+- Plugin architecture (WASM), network protocols, GUI applications.
+- Python bindings (PyO3 crate present but disabled in the workspace).
 
 ## Design Principles
 
-### Safety and Reliability
-- **Memory safety**: Zero unsafe code, full Rust safety guarantees
-- **Error handling**: Comprehensive Result types throughout
-- **Testing**: Zero-tolerance round-trip validation policy
-- **Quality assurance**: 100% pass rate for stable components
+### Safety and reliability
+- **Memory safety**: no `unsafe` in the core paths; full Rust guarantees.
+- **Error handling**: `Result` types throughout.
+- **Measured, not claimed**: reliability is expressed as BER/FER-vs-SNR from the
+  channel/metrics harness rather than a blanket "pass rate".
 
 ### Modularity
-- **Trait-based design**: Clean Modulator/Demodulator interfaces
-- **Single responsibility**: Focused crates with clear boundaries
-- **Configuration-driven**: Flexible parameter management
-- **Extensible**: Easy to add new modulation schemes
+- **Trait-based**: clean `Modulator`/`Demodulator` and codec interfaces.
+- **Focused crates**: core / modem / frame / codecs / tools with clear
+  boundaries.
+- **Extensible**: adding a modulation scheme is a new modem module plus
+  registration in the CLI.
 
 ### Performance
-- **Optimized DSP**: Efficient FFT operations and signal processing
-- **Memory efficient**: Zero-copy operations where possible
-- **Thread-safe**: Send/Sync implementations for concurrency
+- Efficient FFT/filtering; zero-copy where practical; `Send`/`Sync` for
+  concurrency.
 
 ## Testing Strategy
 
-### Comprehensive Validation
-- **Grid testing**: Modulation × codec × options matrix
-- **Round-trip testing**: Exact content matching enforced
-- **Integration tests**: End-to-end TX/RX cycles
-- **Error handling**: Proper validation for edge cases
-
-### Quality Metrics
-- **62 stable tests passing** out of 98 total test cases
-- **Zero-tolerance policy**: No approximations in validation
-- **Performance tracking**: Signal quality and processing metrics
+- **Unit tests**: per-crate (`cargo test --workspace`).
+- **Round-trip under noise**: deterministic seeds via `core::channel`.
+- **Sweeps**: BER/FER vs SNR/Eb-N0, with a BPSK-vs-theory sanity check
+  (`crates/modem/tests/ber_sweep.rs`,
+  `crates/tools/tests/end_to_end.rs`).
+- **End-to-end CLI**: `test_openham.sh` runs the suite plus modes × encodings,
+  sample rates, UTF-8, `--fec`, live mid-stream acquisition, sound-card smoke,
+  and error handling.

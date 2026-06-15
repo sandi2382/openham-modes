@@ -18,6 +18,38 @@ Disclaimer
 - This is experimental software intended for research and educational purposes. Use at your own risk.
 - No guarantee is provided regarding signal quality, compatibility, or fitness for any particular purpose.
 
+Current status & quick start
+
+This is experimental, pre-1.0 software. Honest, measured mode status:
+
+- **BPSK** — robust, recommended (best over-air). Coherent, with carrier phase
+  and frequency-offset recovery; acquires a transmission mid-stream.
+- **FSK** — robust, recommended. Non-coherent mark/space energy detection.
+- **AFSK / PSK4 / OFDM64** — decode clean files; fragile or marginal under
+  noise / over-air.
+- **PSK8 / QAM16 / QAM64 / OFDM128 / research modes** — transmit only; receive
+  is not reliable yet.
+
+Build and run:
+
+```bash
+cargo build --release
+
+# Transmit BPSK to a WAV file
+./target/release/openham tx -o signal.wav -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk
+
+# Decode it
+./target/release/openham rx -i signal.wav -m bpsk
+
+# Live decode from the sound card (add --monitor to flag weak/undecodable activity)
+./target/release/openham listen -m bpsk
+```
+
+Optional Reed-Solomon FEC (`tx --fec`) is auto-detected on receive. See
+[USAGE.md](USAGE.md) for the full command reference and mode-status table,
+[docs/signal-quality.md](docs/signal-quality.md) for noise behaviour, and
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture.
+
 Goals
 
 - Implement two initial modes: text (low-bitrate, robust) and digital voice.
@@ -51,7 +83,7 @@ Repository layout (top-level)
   - /crates/frame/ (framing, FEC, interleavers)
   - /crates/codecs/ (text codec, voice codec wrappers, codec registry)
   - /crates/modem/ (modulators/demodulators: audio, PSK, FSK, OFDM building blocks)
-  - /crates/tools/ (CLI tools: tx, rx, analyze, synth)
+  - /crates/tools/ (unified `openham` CLI: tx, rx, listen, generate, analyze, info)
   - /crates/bindings-python/ (PyO3 bindings)
   - /crates/build-helpers/ (cbindgen, packaging helpers)
 - /apps/
