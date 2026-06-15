@@ -159,6 +159,10 @@ $OPENHAM_BIN rx -i "$TMP/nope.wav" -m bpsk >/dev/null 2>&1 \
     && bad "missing input rejected" || ok "missing input rejected"
 $OPENHAM_BIN tx -o "$TMP/x.wav" -t "x" -c S56SPZ -m notamode >/dev/null 2>&1 \
     && bad "invalid modulation rejected" || ok "invalid modulation rejected"
+# Transmit-only modes report a clear "transmit-only" message on rx (not generic).
+$OPENHAM_BIN tx -o "$TMP/to.wav" -t "x" -c S56SPZ -m bpsk >/dev/null 2>&1
+$OPENHAM_BIN rx -i "$TMP/to.wav" -m psk8 2>&1 | grep -qi "transmit-only" \
+    && ok "psk8 rx reports transmit-only" || bad "psk8 rx transmit-only message missing"
 
 # =============================================================================
 section "Soundcard (smoke — no audio hardware required)"

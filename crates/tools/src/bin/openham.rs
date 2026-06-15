@@ -808,7 +808,21 @@ impl ReceptionCoordinator {
                     let ofdm_config = OfdmConfig::amateur_radio_64();
                     Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
                 },
-                _ => anyhow::bail!("Unsupported modulation: {}", config.modulation),
+                // These modes can be transmitted but their demodulators do not
+                // yet decode reliably (constellation-rotation lock and symbol
+                // timing are unfinished), so they are intentionally not wired
+                // into receive. Fail with a clear message rather than a generic
+                // "unsupported" so the user is not left guessing.
+                "psk8" | "qam16" | "qam64" | "ofdm128" | "chaos" | "freq-hop"
+                | "rotating" | "waterfall" => anyhow::bail!(
+                    "'{}' is transmit-only for now — its receiver is not reliable yet. \
+                     Decode with -m bpsk or -m fsk (most robust), or -m afsk/psk4/ofdm64.",
+                    config.modulation
+                ),
+                _ => anyhow::bail!(
+                    "Unsupported modulation: '{}'. Try one of: bpsk, fsk, afsk, psk4, ofdm64, or auto.",
+                    config.modulation
+                ),
             };
             demodulators.push((config.modulation.clone(), demodulator));
         }
