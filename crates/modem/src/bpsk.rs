@@ -185,52 +185,96 @@ impl BpskDemodulator {
             }
         }
 
-        // Carrier phase recovery: the average of the squared symbols has phase 2θ.
-        let (mut s2re, mut s2im) = (0.0f64, 0.0f64);
-        for s in &best_syms {
-            s2re += s.real * s.real - s.imag * s.imag;
-            s2im += 2.0 * s.real * s.imag;
-        }
-        let theta = 0.5 * s2im.atan2(s2re);
-        let (ct, st) = (theta.cos(), theta.sin());
-
-        // Decide bits on the rotated real axis. Estimate quality (EVM, and SNR
-        // derived from it) over the strong, signal-bearing symbols only, so that
-        // dead air at the start/end of the capture does not skew the result.
+        // Carrier recovery over the strong (signal-bearing) symbols. A constant
+        // phase estimate is not enough for a long transmission whose clock is
+        // slightly offset: the phase then drifts linearly, so estimate a
+        // per-symbol phase increment `inc` (the frequency offset) plus a constant
+        // `theta0`. Squaring strips the BPSK 0/pi data; the average phase step
+        // between consecutive squared symbols is 2*inc, and the residual phase
+        // after de-ramping is 2*theta0.
         let max_mag = best_syms.iter().map(|s| s.magnitude()).fold(0.0_f64, f64::max);
         let thresh = 0.3 * max_mag;
+        let strong: Vec<(usize, Complex)> = best_syms
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.magnitude() > thresh)
+            .map(|(i, s)| (i, *s))
+            .collect();
 
-        let mut bits = Vec::with_capacity(best_syms.len());
-        let (mut amp_sum, mut count) = (0.0f64, 0usize);
-        for s in &best_syms {
-            let re = s.real * ct + s.imag * st;
-            bits.push(if re > 0.0 { 1u8 } else { 0u8 });
-            if s.magnitude() > thresh {
-                amp_sum += re.abs();
-                count += 1;
+        // Candidate frequency offset from consecutive squared symbols. Under
+        // noise this estimate is unreliable (a spurious ramp would wreck the
+        // decode), so we try both a constant phase (inc = 0) and this estimate
+        // and keep whichever gives the tighter constellation (lower EVM).
+        let conj = |c: Complex| Complex::new(c.real, -c.imag);
+        let mut step = Complex::new(0.0, 0.0);
+        for w in strong.windows(2) {
+            if w[1].0 == w[0].0 + 1 {
+                let s1 = w[1].1 * w[1].1;
+                let s0 = w[0].1 * w[0].1;
+                step = step + s1 * conj(s0);
             }
         }
-        let amp = if count > 0 { amp_sum / count as f64 } else { 0.0 };
+        let inc_est = 0.5 * step.imag.atan2(step.real);
 
-        let mut err2 = 0.0;
-        if amp > 0.0 {
-            for s in &best_syms {
-                if s.magnitude() > thresh {
-                    let re = s.real * ct + s.imag * st;
-                    let im = s.imag * ct - s.real * st; // quadrature error after rotation
+        // For a per-symbol phase increment, recover theta0, the bits, and the EVM.
+        let decode_with = |inc: f64| -> (f64, Vec<u8>, f64) {
+            let mut const_acc = Complex::new(0.0, 0.0);
+            for (i, s) in &strong {
+                let a = -inc * *i as f64;
+                let d = *s * Complex::new(a.cos(), a.sin());
+                const_acc = const_acc + d * d;
+            }
+            let theta0 = 0.5 * const_acc.imag.atan2(const_acc.real);
+
+            let bits: Vec<u8> = best_syms
+                .iter()
+                .enumerate()
+                .map(|(k, s)| {
+                    let p = theta0 + inc * k as f64;
+                    if s.real * p.cos() + s.imag * p.sin() > 0.0 { 1u8 } else { 0u8 }
+                })
+                .collect();
+
+            let (mut amp_sum, mut count) = (0.0f64, 0usize);
+            for (i, s) in &strong {
+                let p = theta0 + inc * *i as f64;
+                amp_sum += (s.real * p.cos() + s.imag * p.sin()).abs();
+                count += 1;
+            }
+            let amp = if count > 0 { amp_sum / count as f64 } else { 0.0 };
+            let mut err2 = 0.0;
+            if amp > 0.0 {
+                for (i, s) in &strong {
+                    let p = theta0 + inc * *i as f64;
+                    let re = s.real * p.cos() + s.imag * p.sin();
+                    let im = s.imag * p.cos() - s.real * p.sin();
                     let ideal = if re > 0.0 { amp } else { -amp };
                     err2 += (re - ideal) * (re - ideal) + im * im;
                 }
             }
-        }
+            let evm = if amp > 0.0 && count > 0 {
+                ((err2 / count as f64).sqrt() / amp).min(1.0)
+            } else {
+                1.0
+            };
+            (theta0, bits, evm)
+        };
 
-        let quality = if amp > 0.0 && count > 0 {
-            let evm = ((err2 / count as f64).sqrt() / amp).min(1.0);
+        let (t0_const, bits_const, evm_const) = decode_with(0.0);
+        let (t0_freq, bits_freq, evm_freq) = decode_with(inc_est);
+        let (theta0, bits, evm, inc) = if evm_freq + 1e-6 < evm_const {
+            (t0_freq, bits_freq, evm_freq, inc_est)
+        } else {
+            (t0_const, bits_const, evm_const, 0.0)
+        };
+
+        let quality = if !strong.is_empty() {
             SignalQuality {
                 // EVM^2 ~ 1/SNR for a 2-D constellation, so SNR(dB) = -20log10(EVM).
                 snr_db: if evm > 0.0 { -20.0 * evm.log10() } else { 99.0 },
                 evm_percent: evm * 100.0,
-                phase_error_deg: theta.to_degrees(),
+                phase_error_deg: theta0.to_degrees(),
+                frequency_offset_hz: inc * self.config.symbol_rate / (2.0 * PI),
                 ..Default::default()
             }
         } else {
@@ -313,14 +357,35 @@ mod tests {
     fn test_bpsk_modulation() {
         let config = ModulationConfig::new(48000.0, 1000.0, 1500.0).unwrap();
         let mut modulator = BpskModulator::new(config).unwrap();
-        
+
         let data = vec![0b10101010];
         let mut output = Vec::new();
-        
+
         modulator.modulate(&data, &mut output).unwrap();
-        
+
         // Should produce samples for 8 bits
         let expected_samples = 8 * modulator.samples_per_symbol();
         assert_eq!(output.len(), expected_samples);
+    }
+
+    #[test]
+    fn bpsk_long_message_with_frequency_offset() {
+        // A long transmission over a slightly mismatched clock (carrier frequency
+        // offset, as between a speaker DAC and a mic ADC) must still decode. A
+        // single constant phase estimate cannot, because the phase drifts over
+        // the message; the demodulator must track the frequency offset.
+        use openham_core::channel::apply_freq_offset;
+        let config = ModulationConfig::new(48000.0, 1200.0, 1500.0).unwrap();
+        let payload: Vec<u8> = (0..64u16).map(|i| (i.wrapping_mul(7).wrapping_add(3)) as u8).collect();
+
+        let mut m = BpskModulator::new(config.clone()).unwrap();
+        let mut samples = Vec::new();
+        m.modulate(&payload, &mut samples).unwrap();
+        apply_freq_offset(&mut samples, 3.0, 48000.0); // ~3 Hz clock offset
+
+        let mut d = BpskDemodulator::new(config).unwrap();
+        let mut out = Vec::new();
+        d.demodulate(&samples, &mut out).unwrap();
+        assert_eq!(out, payload);
     }
 }
