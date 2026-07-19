@@ -44,6 +44,7 @@ length.
 | **fsk**   | ~5 dB | Excellent. |
 | **afsk**  | ~25 dB | Works only on a clean band; degrades fast below ~20 dB. |
 | **psk4**  | not robust | Decodes clean but fails under even mild noise. |
+| **psk8**  | not robust | Decodes clean files (framed pipeline); denser constellation, fails under mild noise. |
 | **ofdm64**| not robust | Decodes clean but loses ~⅓ of frames at 25 dB. |
 
 These are **raw-channel figures without FEC**. Adding `--fec` (whole-frame

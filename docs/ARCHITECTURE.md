@@ -25,10 +25,11 @@ measured** state of the code, not aspirational claims.
     **frequency-offset** tracking; the most robust mode.
   - FSK — non-coherent mark/space energy detection.
   - AFSK — Bell-202 (1200/2200 Hz); decodes on a clean path, marginal over-air.
-  - PSK4 (QPSK) and OFDM64 — decode clean files, fragile under noise.
+  - PSK4 (QPSK), PSK8 (8-PSK), and OFDM64 — decode clean files, fragile under
+    noise. PSK8 locks its 8-fold phase from the preamble via the framed pipeline.
 - **Transmit-only / experimental** (modulate but RX not reliable yet):
-  - PSK8, QAM16/QAM64, OFDM128, and the research modes (chaos, freq-hop,
-    rotating, waterfall).
+  - QAM16/QAM64, OFDM128, and the research modes (chaos, freq-hop, rotating,
+    waterfall).
 - **Signal quality** (`SignalQuality`): EVM for the constellation modes,
   energy-discrimination SNR for the frequency modes.
 
@@ -66,7 +67,7 @@ measured** state of the code, not aspirational claims.
 ### ✅ Working and tested
 - BPSK and FSK — robust, including live mid-stream acquisition; recommended for
   on-air use.
-- AFSK, PSK4, OFDM64 — decode clean files; fragile or marginal under
+- AFSK, PSK4, PSK8, OFDM64 — decode clean files; fragile or marginal under
   noise/over-air.
 - Text codecs (raw/huffman/ascii/utf8) with exact round-trip.
 - Whole-frame Reed-Solomon FEC with transparent auto-detect.
@@ -74,7 +75,8 @@ measured** state of the code, not aspirational claims.
   acquisition, and sound-card smoke paths covered by `test_openham.sh`.
 
 ### ⚠️ Experimental / transmit-only
-- PSK8, QAM16/QAM64, OFDM128 — transmit, but RX does not reliably decode yet.
+- QAM16/QAM64, OFDM128 — transmit, but RX constellation-rotation lock does not
+  decode yet.
 - Research modes (chaos, freq-hop, rotating, waterfall).
 
 ### ❌ Not implemented

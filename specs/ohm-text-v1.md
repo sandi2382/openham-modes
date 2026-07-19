@@ -18,7 +18,7 @@ OpenHam Text Mode v1 (ohm.text.v1) is a simple, robust text communication mode f
 ### Modulation Schemes
 
 Robust and recommended: **BPSK** (best) and **FSK**. Also supported but less
-robust: **AFSK**, **PSK4** (QPSK), **OFDM64**. See
+robust: **AFSK**, **PSK4** (QPSK), **PSK8** (8-PSK), **OFDM64**. See
 [../docs/signal-quality.md](../docs/signal-quality.md) for measured noise
 behaviour and [../USAGE.md](../USAGE.md) for the full mode-status table.
 
@@ -201,13 +201,13 @@ Recommended preamble sequence:
 
 ### ✅ Working
 - **BPSK, FSK**: robust, recommended (including live mid-stream acquisition).
-- **AFSK, PSK4, OFDM64**: decode clean files; fragile/marginal under noise.
+- **AFSK, PSK4, PSK8, OFDM64**: decode clean files; fragile/marginal under noise.
 - **Text codecs**: raw/huffman/ascii/utf8, exact round-trip.
 - **FEC**: whole-frame Reed-Solomon, transparent auto-detect.
 - **CLI tool**: tx/rx/listen/generate/info.
 
 ### ⚠️ Transmit-only / experimental (RX not reliable yet)
-- **PSK8**, **QAM16/QAM64**, **OFDM128**, and research modes.
+- **QAM16/QAM64**, **OFDM128**, and research modes.
 
 ## Usage Examples
 

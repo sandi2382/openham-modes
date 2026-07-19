@@ -36,9 +36,9 @@ speaker→microphone or radio path.
 | `fsk`              | ✅ | ✅ good | Non-coherent mark/space energy detection. Robust. |
 | `afsk`             | ✅ | ⚠️ marginal | Bell-202 1200/2200 Hz. Decodes on a clean path; over-air the speaker/mic frequency response biases tone energy. |
 | `psk4` (QPSK)      | ✅ | ⚠️ fragile | Decodes clean files; sensitive to noise. |
+| `psk8` (8-PSK)     | ✅ | ⚠️ fragile | Decodes clean files via the framed pipeline; sensitive to noise. Needs the preamble to lock its 8-fold phase. |
 | `ofdm64`           | ✅ | ⚠️ fragile | 64-subcarrier OFDM; decodes clean files, loses frames under noise. |
-| `psk8`             | ❌ | ❌ | Transmits, but the demodulator does not reliably recover it yet. |
-| `qam16`, `qam64`   | ❌ | ❌ | Transmit only; RX not working yet. |
+| `qam16`, `qam64`   | ❌ | ❌ | Transmit only; RX constellation-rotation lock not working yet. |
 | `ofdm128`          | ❌ | ❌ | Transmit only; RX not working yet. |
 | `chaos`, `freq-hop`, `rotating`, `waterfall` | ❌ | ❌ | Research/experimental; transmit only. |
 
