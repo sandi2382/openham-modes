@@ -70,7 +70,8 @@ Acquisition:
   stream is located.
 - **Inversion tolerance**: automatic polarity correction (BPSK 180° ambiguity).
 - **Optional FEC**: with `--fec` the whole frame is Reed-Solomon encoded
-  (RS(255, 223), 32 ECC bytes) and transparently decoded on receive.
+  (32 ECC bytes/block, corrects 16 byte errors/block; shortened blocks so short
+  frames are not padded to 255 bytes) and transparently decoded on receive.
 - **Variable payload**: text-dependent length.
 
 ## Text Encoding

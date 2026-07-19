@@ -3,76 +3,102 @@
 use crate::{FrameError, Result};
 use reed_solomon::{Decoder, Encoder};
 
-/// Parity bytes per 255-byte Reed-Solomon block. 32 parity bytes (RS(255,223))
-/// corrects up to 16 byte errors per block, a ~14% overhead.
+/// Parity bytes per Reed-Solomon block. 32 parity bytes corrects up to 16 byte
+/// errors per block. Blocks are **shortened** — a block holds only as much data
+/// as it needs (up to 255 - ecc bytes), so a short message costs `data + ecc`
+/// bytes rather than a full padded 255-byte block.
 pub const DEFAULT_ECC: usize = 32;
 
-/// Reed-Solomon encode arbitrary-length data into fixed 255-byte blocks. A 4-byte
-/// length prefix lets the decoder recover the exact original after correction and
-/// padding removal. `ecc` parity bytes per block correct up to `ecc/2` byte
-/// errors per block.
-pub fn rs_encode(data: &[u8], ecc: usize) -> Vec<u8> {
-    let k = 255 - ecc; // data bytes per block
-    let mut framed = Vec::with_capacity(4 + data.len());
-    framed.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    framed.extend_from_slice(data);
-    // Pad up to a whole number of k-byte blocks.
-    let pad = (k - framed.len() % k) % k;
-    framed.resize(framed.len() + pad, 0);
+/// Bytes on the wire for the length-header block: 4-byte length + `ecc` parity.
+/// The header uses the same `ecc` as data blocks so it is equally robust — the
+/// front of the frame must not become the weakest link, since surviving header
+/// corruption is the whole reason for whole-frame FEC.
+fn len_block_len(ecc: usize) -> usize {
+    4 + ecc
+}
 
+/// Exact encoded length (in bytes) that [`rs_encode`] produces for `data_len`
+/// input bytes at the given `ecc`. Lets a stream parser skip past a FEC frame
+/// without re-deriving the block layout.
+pub fn rs_encoded_len(data_len: usize, ecc: usize) -> usize {
+    let k = 255 - ecc;
+    let nblocks = data_len.div_ceil(k); // 0 when data_len == 0
+    len_block_len(ecc) + data_len + ecc * nblocks
+}
+
+/// Reed-Solomon encode arbitrary-length data. Layout:
+///
+/// ```text
+/// [ length block: u32 big-endian data length + ecc parity ]   (4 + ecc bytes)
+/// [ data block 0 ] [ data block 1 ] ...    each = chunk (<= 255-ecc) + ecc parity
+/// ```
+///
+/// The blocks are shortened (the last data block is only as long as its data),
+/// so a short message is not padded up to a full 255-byte block. `ecc` parity
+/// bytes per block correct up to `ecc/2` byte errors per block.
+pub fn rs_encode(data: &[u8], ecc: usize) -> Vec<u8> {
+    let k = 255 - ecc; // max data bytes per block
     let enc = Encoder::new(ecc);
-    let mut out = Vec::with_capacity(framed.len() / k * 255);
-    for chunk in framed.chunks(k) {
-        out.extend_from_slice(&enc.encode(chunk)[..]); // chunk (k) + ecc = 255 bytes
+    let mut out = Vec::with_capacity(rs_encoded_len(data.len(), ecc));
+
+    // Length header block (same ecc as data blocks).
+    out.extend_from_slice(&enc.encode(&(data.len() as u32).to_be_bytes())[..]);
+
+    // Shortened data blocks: no padding, the last block carries the remainder.
+    if !data.is_empty() {
+        for chunk in data.chunks(k) {
+            out.extend_from_slice(&enc.encode(chunk)[..]); // chunk.len() + ecc
+        }
     }
     out
 }
 
-/// Reed-Solomon decode and correct. Reads the length prefix from the first
-/// corrected block and consumes only as many blocks as that length needs, so it
-/// works on a stream that has trailing bytes after the FEC frame. Returns the
-/// recovered original data, or an error if a needed block exceeds the correction
-/// capability or the length is implausible.
+/// Reed-Solomon decode and correct. Reads the length header, then consumes only
+/// as many (shortened) data blocks as that length needs, so it works on a stream
+/// that has trailing bytes after the FEC frame. Returns the recovered original
+/// data, or an error if a needed block exceeds the correction capability or the
+/// length is implausible.
 pub fn rs_decode(data: &[u8], ecc: usize) -> Result<Vec<u8>> {
     let k = 255 - ecc;
     let fail = |m: &str| FrameError::FecDecodingFailed { msg: m.to_string() };
-    if data.len() < ecc + 5 {
+    let hdr_len = len_block_len(ecc);
+    if data.len() < hdr_len {
         return Err(fail("Reed-Solomon data too short"));
     }
     let dec = Decoder::new(ecc);
 
-    // First block carries the 4-byte length prefix.
-    let first = dec
-        .correct(&data[..255.min(data.len())], None)
-        .map_err(|_| fail("uncorrectable Reed-Solomon block"))?;
-    let fd = first.data();
-    if fd.len() < 4 {
-        return Err(fail("Reed-Solomon block too small"));
-    }
-    let len = u32::from_be_bytes([fd[0], fd[1], fd[2], fd[3]]) as usize;
-    let total = 4 + len; // data bytes (before padding)
-    if total > data.len() {
+    // Length header block.
+    let hdr = dec
+        .correct(&data[..hdr_len], None)
+        .map_err(|_| fail("uncorrectable Reed-Solomon length header"))?;
+    let hd = hdr.data();
+    let data_len = u32::from_be_bytes([hd[0], hd[1], hd[2], hd[3]]) as usize;
+    // A length larger than the buffer is impossible and guards against overflow.
+    if data_len > data.len() {
         return Err(fail("Reed-Solomon length exceeds available data"));
     }
-    let nblocks = total.div_ceil(k).max(1);
-    if nblocks * 255 > data.len() {
+    let nblocks = data_len.div_ceil(k);
+    let total = rs_encoded_len(data_len, ecc);
+    if total > data.len() {
         return Err(fail("Reed-Solomon: not enough blocks for stated length"));
     }
 
-    let mut framed = Vec::with_capacity(nblocks * k);
-    framed.extend_from_slice(&fd[..fd.len().min(k)]);
-    for b in 1..nblocks {
-        let block = &data[b * 255..(b + 1) * 255];
+    // Shortened data blocks.
+    let dec = Decoder::new(ecc);
+    let mut out = Vec::with_capacity(data_len);
+    let mut pos = hdr_len;
+    let mut remaining = data_len;
+    for _ in 0..nblocks {
+        let chunk_len = remaining.min(k);
+        let block = &data[pos..pos + chunk_len + ecc];
         let c = dec
             .correct(block, None)
             .map_err(|_| fail("uncorrectable Reed-Solomon block"))?;
-        let chunk = c.data();
-        framed.extend_from_slice(&chunk[..chunk.len().min(k)]);
+        out.extend_from_slice(c.data());
+        pos += chunk_len + ecc;
+        remaining -= chunk_len;
     }
-    if 4 + len > framed.len() {
-        return Err(fail("Reed-Solomon length prefix out of range"));
-    }
-    Ok(framed[4..4 + len].to_vec())
+    Ok(out)
 }
 
 /// Generic FEC encoder trait
@@ -452,12 +478,23 @@ mod tests {
     fn rs_corrects_byte_errors() {
         let data: Vec<u8> = (0..300u16).map(|i| i as u8).collect();
         let mut encoded = rs_encode(&data, DEFAULT_ECC);
-        // Corrupt up to 16 bytes within each 255-byte block (the correction limit).
-        for (b, block) in encoded.chunks_mut(255).enumerate() {
-            for j in 0..16 {
-                let idx = (j * 13 + b) % block.len();
-                block[idx] ^= 0xA5;
+        // Walk the shortened data blocks (after the length header) and corrupt up
+        // to 16 bytes each — exactly the per-block correction limit.
+        let ecc = DEFAULT_ECC;
+        let k = 255 - ecc;
+        let mut pos = 4 + ecc; // past the length header
+        let mut remaining = data.len();
+        let mut b = 0usize;
+        while remaining > 0 {
+            let chunk_len = remaining.min(k);
+            let block_len = chunk_len + ecc;
+            for j in 0..16.min(block_len) {
+                let idx = pos + (j * 13 + b) % block_len;
+                encoded[idx] ^= 0xA5;
             }
+            pos += block_len;
+            remaining -= chunk_len;
+            b += 1;
         }
         assert_eq!(rs_decode(&encoded, DEFAULT_ECC).unwrap(), data);
     }
@@ -466,10 +503,23 @@ mod tests {
     fn rs_reports_uncorrectable() {
         let data: Vec<u8> = (0..100u16).map(|i| i as u8).collect();
         let mut encoded = rs_encode(&data, DEFAULT_ECC);
-        // Corrupt more than ecc/2 bytes in the first block -> uncorrectable.
-        for idx in 0..20 {
-            encoded[idx] ^= 0xFF;
+        // Corrupt more than ecc/2 bytes in the first DATA block -> uncorrectable.
+        let data_block = 4 + DEFAULT_ECC; // offset past the length header
+        for j in 0..20 {
+            encoded[data_block + j] ^= 0xFF;
         }
         assert!(rs_decode(&encoded, DEFAULT_ECC).is_err());
+    }
+
+    #[test]
+    fn rs_short_message_low_overhead() {
+        // A short message must not be padded up to a full 255-byte block.
+        let data: Vec<u8> = (0..40).map(|i| i as u8).collect();
+        let encoded = rs_encode(&data, DEFAULT_ECC);
+        assert_eq!(encoded.len(), rs_encoded_len(data.len(), DEFAULT_ECC));
+        // header(4+32) + 40 data + 32 parity = 108 bytes, far below the old 255.
+        assert_eq!(encoded.len(), (4 + DEFAULT_ECC) + 40 + DEFAULT_ECC);
+        assert!(encoded.len() < 255);
+        assert_eq!(rs_decode(&encoded, DEFAULT_ECC).unwrap(), data);
     }
 }

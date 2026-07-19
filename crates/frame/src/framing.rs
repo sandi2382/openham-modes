@@ -140,9 +140,10 @@ impl Acquisition {
                 // survive bit errors in its header, not just its payload.
                 if let Ok(decoded) = crate::fec::rs_decode(&frame_bytes, crate::fec::DEFAULT_ECC) {
                     if let Ok(frame) = Frame::from_bytes(&decoded) {
-                        let k = 255 - crate::fec::DEFAULT_ECC;
-                        let nblocks = (4 + frame.total_size()).div_ceil(k).max(1);
-                        i = start + nblocks * 255 * 8;
+                        // Advance past the exact FEC-encoded span of this frame.
+                        let enc_len =
+                            crate::fec::rs_encoded_len(frame.total_size(), crate::fec::DEFAULT_ECC);
+                        i = start + enc_len * 8;
                         frames.push(frame);
                         continue;
                     }

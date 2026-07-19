@@ -47,8 +47,11 @@ measured** state of the code, not aspirational claims.
   180° ambiguity. A `sync_present()` check backs the `listen --monitor` activity
   indicator (transmission detected but undecodable).
 - **Forward error correction**: whole-frame Reed-Solomon over GF(256)
-  (`reed-solomon` crate, RS(255, 223) with 32 ECC bytes). Enabled with `tx
-  --fec`; the receiver **auto-detects** and decodes it transparently.
+  (`reed-solomon` crate, 32 ECC bytes/block → corrects 16 byte errors/block).
+  Blocks are **shortened** — a short frame is not padded up to a full 255-byte
+  block, so overhead stays proportional (a small self-describing length header +
+  parity). Enabled with `tx --fec`; the receiver **auto-detects** and decodes it
+  transparently.
 - **Interleaving** and **multimedia framing** modules exist for future use.
 
 ### Tools & CLI (crates/tools)
