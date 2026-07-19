@@ -16,7 +16,7 @@ cd "$ROOT"
 OPENHAM_BIN="./target/release/openham"
 
 # Modes that round-trip end-to-end (file-aligned).
-WORK_MODES="bpsk fsk afsk psk4 ofdm64"
+WORK_MODES="bpsk fsk afsk psk4 psk8 ofdm64"
 # Modes that also acquire a frame starting at an arbitrary offset (live audio).
 LIVE_MODES="bpsk fsk afsk ofdm64"
 
@@ -161,8 +161,8 @@ $OPENHAM_BIN tx -o "$TMP/x.wav" -t "x" -c S56SPZ -m notamode >/dev/null 2>&1 \
     && bad "invalid modulation rejected" || ok "invalid modulation rejected"
 # Transmit-only modes report a clear "transmit-only" message on rx (not generic).
 $OPENHAM_BIN tx -o "$TMP/to.wav" -t "x" -c S56SPZ -m bpsk >/dev/null 2>&1
-$OPENHAM_BIN rx -i "$TMP/to.wav" -m psk8 2>&1 | grep -qi "transmit-only" \
-    && ok "psk8 rx reports transmit-only" || bad "psk8 rx transmit-only message missing"
+$OPENHAM_BIN rx -i "$TMP/to.wav" -m qam16 2>&1 | grep -qi "transmit-only" \
+    && ok "qam16 rx reports transmit-only" || bad "qam16 rx transmit-only message missing"
 
 # =============================================================================
 section "Soundcard (smoke — no audio hardware required)"

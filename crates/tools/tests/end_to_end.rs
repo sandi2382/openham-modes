@@ -16,6 +16,7 @@ use openham_modem::common::{BitDemodulator, Demodulator, ModulationConfig, Modul
 use openham_modem::fsk::{FskDemodulator, FskModulator};
 use openham_modem::ofdm::{OfdmConfig, OfdmDemodulator, OfdmModulator};
 use openham_modem::psk::{PskConfig, PskDemodulator, PskModulator};
+use openham_modem::qam::{QamConfig, QamDemodulator, QamModulator};
 use rand::rngs::StdRng;
 use rand::SeedableRng;
 
@@ -162,6 +163,35 @@ fn live_modes_acquire_at_multiple_offsets() {
     }
 }
 
+/// psk8 decodes through the standard framed pipeline (preamble + sync word +
+/// acquisition), which is exactly how the CLI transmits. It needs the preamble to
+/// lock its 8-fold constellation rotation, so — unlike the modes in
+/// `working_modes()` — it is not expected to decode a bare, unframed frame. This
+/// guards that psk8 round-trips a range of payloads via the real acquisition path.
+#[test]
+fn psk8_framed_roundtrip() {
+    let m = Mode {
+        name: "psk8",
+        make_mod: Box::new(|| Box::new(PskModulator::new(cfg(), PskConfig::psk8()).unwrap())),
+        make_demod: Box::new(|| Box::new(PskDemodulator::new(cfg(), PskConfig::psk8()).unwrap())),
+    };
+    let long = vec![0x5Au8; 180];
+    let payloads: Vec<&[u8]> = vec![
+        b"A",
+        b"CQ",
+        b"CQ DE S56SPZ TEST 123 K QRZ 73",
+        b"\x00\x01\x02\x7f\x80\xfe\xff",
+        &long,
+    ];
+    for p in &payloads {
+        assert!(
+            acquired(&cli_acquire(&m, p, 0), p),
+            "psk8 failed to round-trip a {}-byte payload through the framed pipeline",
+            p.len()
+        );
+    }
+}
+
 /// Always-run hard regression: every "working" mode must round-trip a frame
 /// exactly on a clean channel. A short payload keeps this fast.
 #[test]
@@ -248,6 +278,45 @@ fn acquisition_modes() -> Vec<(&'static str, MakeMod, MakeBitDemod)> {
             }),
         ),
     ]
+}
+
+/// Diagnostic (not a gate): the QAM demodulators still fail to lock the
+/// constellation rotation on a clean channel — the transmitted preamble `0x55`
+/// comes back as a consistently wrong byte (a rotation/mapping mismatch, not
+/// noise). This prints the first raw demod bytes vs. what was sent so the rework
+/// can be tracked. Run with:
+///   cargo test -p openham-tools --test end_to_end highorder_survey -- --ignored --nocapture
+#[test]
+#[ignore]
+fn highorder_survey() {
+    let modes: Vec<Mode> = vec![
+        Mode {
+            name: "qam16",
+            make_mod: Box::new(|| Box::new(QamModulator::new(cfg(), QamConfig::qam16()).unwrap())),
+            make_demod: Box::new(|| Box::new(QamDemodulator::new(cfg(), QamConfig::qam16()).unwrap())),
+        },
+        Mode {
+            name: "qam64",
+            make_mod: Box::new(|| Box::new(QamModulator::new(cfg(), QamConfig::qam64()).unwrap())),
+            make_demod: Box::new(|| Box::new(QamDemodulator::new(cfg(), QamConfig::qam64()).unwrap())),
+        },
+    ];
+    for m in &modes {
+        let payload = b"CQ DE S56SPZ TEST 123 K QRZ 73";
+        let ok = acquired(&cli_acquire(m, payload, 0), payload);
+        let frame = Frame::new(frame_types::DATA, 1, payload.to_vec(), frame_flags::NONE);
+        let framed = add_preamble_sync(&frame.to_bytes());
+        let sig = through_wav(&modulate(m, &framed));
+        let mut d = (m.make_demod)();
+        let mut bytes = Vec::new();
+        let _ = d.demodulate(&sig, &mut bytes);
+        let first_mismatch = framed.iter().zip(&bytes).position(|(a, b)| a != b);
+        let hex: String = bytes.iter().take(12).map(|b| format!("{b:02x} ")).collect();
+        let exp: String = framed.iter().take(12).map(|b| format!("{b:02x} ")).collect();
+        eprintln!("{:>6}  acquire:{}", m.name, if ok { "OK" } else { "FAIL" });
+        eprintln!("        raw[..12]: {hex}");
+        eprintln!("        exp[..12]: {exp}  (first mismatch @ {:?})", first_mismatch);
+    }
 }
 
 /// Live-operation acceptance test: a transmission begins at an arbitrary instant

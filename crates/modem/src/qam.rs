@@ -433,7 +433,10 @@ impl Demodulator for QamDemodulator {
         let mut syms: Vec<Complex> = Vec::new();
         gardner.process(&bb, &mut syms)?;
 
-        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0x7E, 0x7E];
+        // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
+        // The rotation search locks onto whichever constellation rotation makes
+        // this known pattern appear, resolving the phase ambiguity.
+        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
         let mut candidate_streams: Vec<Vec<u8>> = Vec::new();
         let mut best: Option<(usize, usize)> = None;
 

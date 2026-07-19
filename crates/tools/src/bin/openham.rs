@@ -804,23 +804,27 @@ impl ReceptionCoordinator {
                     let psk_config = PskConfig::qpsk();
                     Box::new(PskDemodulator::new(mod_config, psk_config)?)
                 },
+                "psk8" => {
+                    let psk_config = PskConfig::psk8();
+                    Box::new(PskDemodulator::new(mod_config, psk_config)?)
+                },
                 "ofdm64" => {
                     let ofdm_config = OfdmConfig::amateur_radio_64();
                     Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
                 },
                 // These modes can be transmitted but their demodulators do not
-                // yet decode reliably (constellation-rotation lock and symbol
-                // timing are unfinished), so they are intentionally not wired
-                // into receive. Fail with a clear message rather than a generic
-                // "unsupported" so the user is not left guessing.
-                "psk8" | "qam16" | "qam64" | "ofdm128" | "chaos" | "freq-hop"
+                // yet decode reliably (constellation-rotation lock is unfinished
+                // for the QAM/experimental constellations), so they are
+                // intentionally not wired into receive. Fail with a clear message
+                // rather than a generic "unsupported" so the user is not guessing.
+                "qam16" | "qam64" | "ofdm128" | "chaos" | "freq-hop"
                 | "rotating" | "waterfall" => anyhow::bail!(
                     "'{}' is transmit-only for now — its receiver is not reliable yet. \
-                     Decode with -m bpsk or -m fsk (most robust), or -m afsk/psk4/ofdm64.",
+                     Decode with -m bpsk or -m fsk (most robust), or -m afsk/psk4/psk8/ofdm64.",
                     config.modulation
                 ),
                 _ => anyhow::bail!(
-                    "Unsupported modulation: '{}'. Try one of: bpsk, fsk, afsk, psk4, ofdm64, or auto.",
+                    "Unsupported modulation: '{}'. Try one of: bpsk, fsk, afsk, psk4, psk8, ofdm64, or auto.",
                     config.modulation
                 ),
             };

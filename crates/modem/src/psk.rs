@@ -244,7 +244,17 @@ impl Modulator for PskModulator {
                 bit_stream.push((byte >> i) & 1);
             }
         }
-        
+
+        // Pad to a whole number of symbols. When bits_per_symbol does not divide
+        // the bit count (e.g. 8PSK carries 3 bits/symbol), a partial final symbol
+        // would put its bits in the low positions; the decoder always emits a full
+        // symbol's bits, inserting a spurious leading bit that misaligns the tail
+        // and corrupts the last byte. Padding with trailing zeros keeps the final
+        // symbol full so the decoder's output stays byte-aligned.
+        while bit_stream.len() % bits_per_symbol != 0 {
+            bit_stream.push(0);
+        }
+
         // Process symbols
         for symbol_bits in bit_stream.chunks(bits_per_symbol) {
             // Pack bits into symbol value
@@ -446,7 +456,10 @@ impl Demodulator for PskDemodulator {
         gardner.process(&bb, &mut syms)?;
 
         // Try multiple sampling offsets and pick the one with earliest preamble
-        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0x7E, 0x7E];
+        // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
+        // The rotation search locks onto whichever constellation rotation makes
+        // this known pattern appear, resolving the M-fold phase ambiguity.
+        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
         let mut candidate_streams: Vec<Vec<u8>> = Vec::new();
         let mut best: Option<(usize, usize)> = None; // (offset, pos)
 
@@ -495,7 +508,10 @@ impl Demodulator for PskDemodulator {
                     test_bytes.push(byte);
                 }
                 // Look for sync pattern
-                let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0x7E, 0x7E];
+                // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
+        // The rotation search locks onto whichever constellation rotation makes
+        // this known pattern appear, resolving the M-fold phase ambiguity.
+        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
                 let mut pos_opt = None;
                 if test_bytes.len() >= sync.len() {
                     for pos in 0..=test_bytes.len() - sync.len() {
