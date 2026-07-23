@@ -154,6 +154,57 @@ impl Acquisition {
         frames
     }
 
+    /// Acquire LDPC-protected frames from a **soft** bit stream. `hard_bits` and
+    /// `soft` are aligned 1:1 (the hard decision and its signed confidence per
+    /// bit, as produced by a soft-output demodulator). The sync word is located
+    /// in the hard bits (either polarity, within the error budget); at each match
+    /// the aligned soft values are turned into LLRs and LDPC-soft-decoded. This is
+    /// the receive path for the weak-signal mode — it recovers frames at an SNR
+    /// where the hard bit stream is too corrupt for a plain or RS frame.
+    ///
+    /// Soft convention: the demod projects positive => bit 1, so an LLR (positive
+    /// => bit 0) is `-soft`; an inverted sync match means the recovered bits are
+    /// complemented, flipping the sign back to `+soft`.
+    pub fn find_ldpc_frames_soft(&self, hard_bits: &[u8], soft: &[f32]) -> Vec<Frame> {
+        let sync_bits = bytes_to_bits(&SYNC_WORD);
+        let sync_len = sync_bits.len();
+        let inv_sync: Vec<u8> = sync_bits.iter().map(|b| b ^ 1).collect();
+        let n = hard_bits.len().min(soft.len());
+        let mut frames = Vec::new();
+
+        let mut i = 0usize;
+        while i + sync_len <= n {
+            let window = &hard_bits[i..i + sync_len];
+            let mismatches = sync_bits.iter().zip(window).filter(|(a, b)| a != b).count() as u32;
+            let inv_mismatches =
+                inv_sync.iter().zip(window).filter(|(a, b)| a != b).count() as u32;
+            let inverted = if mismatches <= self.max_sync_errors {
+                Some(false)
+            } else if inv_mismatches <= self.max_sync_errors {
+                Some(true)
+            } else {
+                None
+            };
+
+            if let Some(invert) = inverted {
+                let start = i + sync_len;
+                let sign = if invert { 1.0f32 } else { -1.0f32 };
+                let llrs: Vec<f32> = soft[start..n].iter().map(|s| sign * s).collect();
+                if let Ok((data, consumed)) =
+                    crate::ldpc::ldpc_decode_soft_stream(&llrs, crate::ldpc::DEFAULT_CODE)
+                {
+                    if let Ok(frame) = Frame::from_bytes(&data) {
+                        i = start + consumed;
+                        frames.push(frame);
+                        continue;
+                    }
+                }
+            }
+            i += 1;
+        }
+        frames
+    }
+
     /// Whether the sync word (in either polarity) appears anywhere in the bit
     /// stream within the error budget. True means a transmission is present even
     /// if its frame cannot be decoded — useful for a "receiving but too weak"

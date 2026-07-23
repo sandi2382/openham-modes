@@ -109,14 +109,22 @@ pub struct TransmitConfig {
     pub frame_type: FrameType,
 
     /// Add AWGN to the output at this target SNR in dB (for generating noisy
-    /// test signals). Omit for a clean signal.
-    #[arg(long)]
+    /// test signals). Omit for a clean signal. Accepts negative values, e.g.
+    /// `--snr-db -12` for a signal below the noise floor.
+    #[arg(long, allow_hyphen_values = true)]
     pub snr_db: Option<f64>,
 
     /// Protect the payload with Reed-Solomon FEC (more robust, larger signal).
     /// The receiver detects and decodes it automatically.
     #[arg(long)]
     pub fec: bool,
+
+    /// Protect the frame with soft-decision LDPC FEC — the weak-signal option.
+    /// Much larger coding gain than --fec against noise (decodes far below the
+    /// noise floor, especially at a low --symbol-rate), auto-detected on receive
+    /// (bpsk only). Overrides --fec when both are given.
+    #[arg(long)]
+    pub ldpc: bool,
 
     /// Sample rate in Hz
     #[arg(long, default_value = "48000")]
@@ -518,10 +526,13 @@ impl TransmissionCoordinator {
         // 4. Modulate each frame, wrapped with a preamble + sync word so a live
         //    receiver can acquire it at an arbitrary point in the audio stream.
         for (i, frame) in frames.iter().enumerate() {
-            // With --fec, Reed-Solomon protect the whole frame (header included)
-            // so it survives bit errors anywhere; the receiver detects it
-            // automatically. Otherwise send the frame as-is.
-            let serialized = if self.config.fec {
+            // With --ldpc, soft-decision LDPC protect the whole frame (the
+            // weak-signal path — recovers far below the noise floor). Else with
+            // --fec, Reed-Solomon protect it (survives byte bursts). Otherwise
+            // send the frame as-is. The receiver auto-detects all three.
+            let serialized = if self.config.ldpc {
+                openham_frame::ldpc::ldpc_encode(&frame.to_bytes(), openham_frame::ldpc::DEFAULT_CODE)
+            } else if self.config.fec {
                 openham_frame::fec::rs_encode(&frame.to_bytes(), openham_frame::fec::DEFAULT_ECC)
             } else {
                 frame.to_bytes()
@@ -862,7 +873,15 @@ impl ReceptionCoordinator {
                     // started anywhere in the capture is located.
                     let bit_stream = bytes_to_bits(&demod_bytes);
                     let acq = Acquisition::new();
-                    let frames = acq.find_frames(&bit_stream);
+                    let mut frames = acq.find_frames(&bit_stream);
+                    // Weak-signal fallback: if no plain/RS frame decoded and the
+                    // demodulator offers soft output (bpsk), try soft-decision
+                    // LDPC — this recovers frames far below the noise floor.
+                    if frames.is_empty() {
+                        if let Some((hard_bits, soft)) = demodulator.demodulate_soft(samples) {
+                            frames = acq.find_ldpc_frames_soft(&hard_bits, &soft);
+                        }
+                    }
                     debug!("{} acquired {} frame(s)", name, frames.len());
 
                     if frames.is_empty() {
@@ -1038,9 +1057,14 @@ fn write_wav_file(samples: &[Complex], path: &PathBuf, sample_rate: f64) -> Resu
     
     let mut writer = hound::WavWriter::create(path, spec)
         .with_context(|| format!("Failed to create WAV file: {:?}", path))?;
-    
+
+    // Scale the whole buffer down if it would clip. Scaling signal and noise
+    // together preserves the SNR, whereas hard clipping (the old behaviour)
+    // destroys a low --snr-db signal at the source rather than testing the noise.
+    let peak = samples.iter().map(|s| s.real.abs()).fold(0.0f64, f64::max);
+    let scale = if peak > 1.0 { 0.999 / peak } else { 1.0 };
     for sample in samples {
-        let amplitude = (sample.real * 32767.0).clamp(-32767.0, 32767.0) as i16;
+        let amplitude = (sample.real * scale * 32767.0).clamp(-32767.0, 32767.0) as i16;
         writer.write_sample(amplitude)?;
     }
     

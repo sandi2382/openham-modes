@@ -345,6 +345,15 @@ impl Demodulator for BpskDemodulator {
         Ok(())
     }
 
+    fn demodulate_soft(&self, samples: &[Complex]) -> Option<(Vec<u8>, Vec<f32>)> {
+        let (bits, soft, _q) = self.recover_bits_soft(samples);
+        if bits.is_empty() {
+            None
+        } else {
+            Some((bits, soft))
+        }
+    }
+
     fn is_synchronized(&self) -> bool {
         self.is_sync
     }

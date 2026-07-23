@@ -124,10 +124,25 @@ got="$(roundtrip bpsk utf8 "$UMSG")"
 [ "$got" = "$UMSG" ] && ok "utf8 round-trip" || bad "utf8 round-trip (got: '$got')"
 
 # =============================================================================
-section "Forward error correction (--fec)"
+section "Forward error correction (--fec / --ldpc)"
 $OPENHAM_BIN tx -o "$TMP/fec.wav" -t "$MSG" -c S56SPZ -m bpsk --encoding huffman --fec >/dev/null 2>&1
 got="$($OPENHAM_BIN rx -i "$TMP/fec.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.*)/\1/p' | tail -1)"
 [ "$got" = "$MSG" ] && ok "bpsk --fec round-trip (auto-detected)" || bad "bpsk --fec round-trip (got: '$got')"
+# Soft-decision LDPC (the weak-signal option), auto-detected on receive.
+$OPENHAM_BIN tx -o "$TMP/ldpc.wav" -t "$MSG" -c S56SPZ -m bpsk --encoding huffman --ldpc >/dev/null 2>&1
+got="$($OPENHAM_BIN rx -i "$TMP/ldpc.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.*)/\1/p' | tail -1)"
+[ "$got" = "$MSG" ] && ok "bpsk --ldpc round-trip (auto-detected)" || bad "bpsk --ldpc round-trip (got: '$got')"
+# Weak-signal contrast at -22 dB (below the noise floor): plain BPSK fails, but
+# soft LDPC recovers the message. The rigorous crossover is measured in
+# soft_ldpc.rs; this is a deterministic single-trial demonstration.
+WEAK="CQ DE S56SPZ K"
+$OPENHAM_BIN tx -o "$TMP/weakp.wav" -t "$WEAK" -c S56SPZ -m bpsk --padding 0 --snr-db -22 >/dev/null 2>&1
+gp="$($OPENHAM_BIN rx -i "$TMP/weakp.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.*)/\1/p' | tail -1)"
+$OPENHAM_BIN tx -o "$TMP/weakl.wav" -t "$WEAK" -c S56SPZ -m bpsk --padding 0 --ldpc --snr-db -22 >/dev/null 2>&1
+gl="$($OPENHAM_BIN rx -i "$TMP/weakl.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.*)/\1/p' | tail -1)"
+[ "$gl" = "$WEAK" ] && [ "$gp" != "$WEAK" ] \
+    && ok "bpsk --ldpc decodes at -22 dB where plain fails (below noise)" \
+    || bad "weak-signal contrast at -22 dB (plain: '$gp', ldpc: '$gl')"
 
 # =============================================================================
 section "Live acquisition (transmission starts mid-stream)"

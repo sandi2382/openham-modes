@@ -92,6 +92,47 @@ pub fn ldpc_decode_soft(llrs: &[f32], code: LDPCCode) -> Result<Vec<u8>> {
     recover_framed(&framed)
 }
 
+/// Soft-decode from the *start* of `llrs`, consuming only as many blocks as the
+/// length prefix in the first block requires. Returns the recovered data and the
+/// number of coded **bits** consumed, so a stream parser (with trailing bits
+/// after the LDPC frame) can advance past it. Mirrors the self-limiting design of
+/// [`crate::fec::rs_decode`].
+pub fn ldpc_decode_soft_stream(llrs: &[f32], code: LDPCCode) -> Result<(Vec<u8>, usize)> {
+    let n = code.n();
+    let kbytes = code.k() / 8;
+    if n == 0 || llrs.len() < n {
+        return Err(fail("LDPC soft stream too short for one block"));
+    }
+    let mut working = vec![0f32; code.decode_ms_working_len()];
+    let mut working_u8 = vec![0u8; code.decode_ms_working_u8_len()];
+    let mut out = vec![0u8; code.output_len()];
+
+    // Decode the first block to read the 4-byte length prefix.
+    let _ = code.decode_ms(&llrs[..n], &mut out, &mut working, &mut working_u8, MAX_ITERS);
+    if kbytes < 4 {
+        return Err(fail("LDPC block smaller than length prefix"));
+    }
+    let mut framed = out[..kbytes].to_vec();
+    let data_len = u32::from_be_bytes([framed[0], framed[1], framed[2], framed[3]]) as usize;
+    // A length needing more coded bits than we have is implausible (guards
+    // against a mis-decoded first block requesting a huge allocation).
+    if data_len > llrs.len() / 8 {
+        return Err(fail("LDPC length prefix exceeds available soft stream"));
+    }
+    let nblocks = (4 + data_len).div_ceil(kbytes).max(1);
+    if nblocks * n > llrs.len() {
+        return Err(fail("LDPC: not enough soft blocks for stated length"));
+    }
+    for b in 1..nblocks {
+        let _ = code.decode_ms(&llrs[b * n..(b + 1) * n], &mut out, &mut working, &mut working_u8, MAX_ITERS);
+        framed.extend_from_slice(&out[..kbytes]);
+    }
+    if 4 + data_len > framed.len() {
+        return Err(fail("LDPC length prefix out of range"));
+    }
+    Ok((framed[4..4 + data_len].to_vec(), nblocks * n))
+}
+
 /// Hard-decision decode from received *bytes* (bit-flipping). Lower coding gain
 /// than [`ldpc_decode_soft`]; use when only hard bits are available.
 pub fn ldpc_decode_hard(coded: &[u8], code: LDPCCode) -> Result<Vec<u8>> {
@@ -150,6 +191,25 @@ mod tests {
             .flat_map(|b| (0..8).rev().map(move |i| if (b >> i) & 1 == 0 { 8.0 } else { -8.0 }))
             .collect();
         assert_eq!(ldpc_decode_soft(&llrs, DEFAULT_CODE).unwrap(), data);
+    }
+
+    #[test]
+    fn ldpc_soft_stream_self_limits() {
+        // Encode, turn into LLRs, append trailing junk; the stream decoder must
+        // recover the message and report the exact coded-bit span it consumed.
+        let data: Vec<u8> = (0..50).map(|i| (i * 9 + 2) as u8).collect();
+        let coded = ldpc_encode(&data, DEFAULT_CODE);
+        let mut llrs: Vec<f32> = coded
+            .iter()
+            .flat_map(|b| (0..8).rev().map(move |i| if (b >> i) & 1 == 0 { 6.0 } else { -6.0 }))
+            .collect();
+        let coded_bits = llrs.len();
+        // Trailing noise-like LLRs (a following transmission or dead air).
+        llrs.extend((0..500).map(|i| if i % 2 == 0 { 0.3 } else { -0.3 }));
+
+        let (msg, consumed) = ldpc_decode_soft_stream(&llrs, DEFAULT_CODE).unwrap();
+        assert_eq!(msg, data);
+        assert_eq!(consumed, coded_bits);
     }
 
     #[test]

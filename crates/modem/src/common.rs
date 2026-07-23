@@ -23,7 +23,15 @@ pub trait Modulator {
 pub trait Demodulator {
     /// Demodulate complex samples to bits
     fn demodulate(&mut self, samples: &[Complex], output: &mut Vec<u8>) -> Result<()>;
-    
+
+    /// Soft-output demodulation: recover the per-bit hard decisions **and** a
+    /// signed soft value per bit (its confidence, an LLR for a soft-decision
+    /// decoder), aligned 1:1. Returns `None` for demodulators that do not provide
+    /// soft information. Enables the weak-signal (LDPC soft-decode) receive path.
+    fn demodulate_soft(&self, _samples: &[Complex]) -> Option<(Vec<u8>, Vec<f32>)> {
+        None
+    }
+
     /// Check if synchronized to signal
     fn is_synchronized(&self) -> bool;
     
