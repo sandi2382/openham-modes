@@ -47,12 +47,15 @@ measured** state of the code, not aspirational claims.
   4 bit errors, with automatic **inversion (polarity) detection** for the BPSK
   180° ambiguity. A `sync_present()` check backs the `listen --monitor` activity
   indicator (transmission detected but undecodable).
-- **Forward error correction**: whole-frame Reed-Solomon over GF(256)
-  (`reed-solomon` crate, 32 ECC bytes/block → corrects 16 byte errors/block).
-  Blocks are **shortened** — a short frame is not padded up to a full 255-byte
-  block, so overhead stays proportional (a small self-describing length header +
-  parity). Enabled with `tx --fec`; the receiver **auto-detects** and decodes it
-  transparently.
+- **Forward error correction**: two options, both auto-detected on receive.
+  - **Reed-Solomon** over GF(256) (`reed-solomon` crate, 32 ECC bytes/block →
+    corrects 16 byte errors/block), shortened so a short frame is not padded up
+    to a full 255-byte block. `tx --fec`. Byte-burst protection.
+  - **Soft-decision LDPC** (`labrador-ldpc` crate, CCSDS TC512, rate 1/2) — the
+    weak-signal option, `tx --ldpc`. Decoded from per-bit soft values (LLRs) the
+    BPSK demodulator produces, giving ~6 dB of coding gain against AWGN. Combined
+    with the low-baud processing gain, BPSK decodes to about −24 dB channel SNR
+    (below the noise floor). See `crates/frame/src/ldpc.rs`.
 - **Interleaving** and **multimedia framing** modules exist for future use.
 
 ### Tools & CLI (crates/tools)

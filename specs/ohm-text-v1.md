@@ -69,9 +69,11 @@ Acquisition:
   tolerating up to 4 bit errors, so a transmission starting anywhere in a live
   stream is located.
 - **Inversion tolerance**: automatic polarity correction (BPSK 180° ambiguity).
-- **Optional FEC**: with `--fec` the whole frame is Reed-Solomon encoded
-  (32 ECC bytes/block, corrects 16 byte errors/block; shortened blocks so short
-  frames are not padded to 255 bytes) and transparently decoded on receive.
+- **Optional FEC** (both transparently auto-detected on receive): `--fec`
+  Reed-Solomon (32 ECC bytes/block, corrects 16 byte errors/block; shortened
+  blocks so short frames are not padded to 255 bytes), or `--ldpc` soft-decision
+  LDPC (CCSDS TC512, rate 1/2) — the weak-signal option that decodes below the
+  noise floor (~−24 dB channel SNR on BPSK).
 - **Variable payload**: text-dependent length.
 
 ## Text Encoding

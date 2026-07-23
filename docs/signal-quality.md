@@ -47,10 +47,20 @@ length.
 | **psk8**  | not robust | Decodes clean files (framed pipeline); denser constellation, fails under mild noise. |
 | **ofdm64**| not robust | Decodes clean but loses ~⅓ of frames at 25 dB. |
 
-These are **raw-channel figures without FEC**. Adding `--fec` (whole-frame
-Reed-Solomon) lets a frame survive a burst of byte errors that would otherwise
-break it, lowering the SNR needed for a reliable decode at the cost of a longer
-transmission. The receiver detects and decodes FEC automatically.
+These are **raw-channel figures without FEC**. Two FEC options (both
+auto-detected on receive) lower the SNR needed for a reliable decode:
+
+- **`--fec`** (Reed-Solomon) lets a frame survive a burst of byte errors that
+  would otherwise break it.
+- **`--ldpc`** (soft-decision LDPC) is the **weak-signal** option — it adds ~6 dB
+  of coding gain against noise. On BPSK, where the low-baud matched filter
+  already provides ~26 dB of processing gain, `--ldpc` extends a clean decode to
+  about **−24 dB channel SNR** (below the noise floor), several dB past where
+  plain BPSK fails. Lower the `--symbol-rate` for even more reach.
+
+Measure it: `openham tx -o s.wav -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --padding 0
+--ldpc --snr-db -22` then `openham rx -i s.wav -m bpsk` decodes, while the same
+without `--ldpc` does not.
 
 **Recommendation for on-air use:** prefer **bpsk** or **fsk**. They are the only
 modes that are both robust to noise and able to acquire a transmission at an

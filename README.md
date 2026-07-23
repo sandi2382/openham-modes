@@ -45,8 +45,13 @@ cargo build --release
 ./target/release/openham listen -m bpsk
 ```
 
-Optional Reed-Solomon FEC (`tx --fec`) is auto-detected on receive. See
-[USAGE.md](USAGE.md) for the full command reference and mode-status table,
+Forward error correction is optional and auto-detected on receive: `tx --fec`
+(Reed-Solomon, byte-burst protection) or `tx --ldpc` (soft-decision LDPC, the
+**weak-signal** option). With `--ldpc`, BPSK decodes **below the noise floor** —
+measured to about −24 dB channel SNR, where plain BPSK has already failed —
+thanks to the low-baud processing gain plus ~6 dB of soft-decision coding gain.
+
+See [USAGE.md](USAGE.md) for the full command reference and mode-status table,
 [docs/signal-quality.md](docs/signal-quality.md) for noise behaviour, and
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the architecture.
 

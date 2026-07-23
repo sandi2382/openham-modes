@@ -102,16 +102,40 @@ The encoding flag is `--encoding` and must match on the receiving side
 ./target/release/openham tx -o output.wav -t "Pozdrav 73" -c S56SPZ -m bpsk --encoding utf8
 ```
 
-### Forward error correction (`--fec`)
+### Forward error correction (`--fec`, `--ldpc`)
 
-`--fec` protects the whole frame with Reed-Solomon coding. The signal is larger,
-but it survives a burst of byte errors that would otherwise break the frame. The
-receiver **auto-detects** FEC, so you do not need a matching flag on `rx`.
+Two FEC options protect the whole frame; both are **auto-detected** on receive,
+so no matching flag is needed on `rx`:
+
+- **`--fec`** — Reed-Solomon. Survives a burst of byte errors that would
+  otherwise break the frame. Modest size increase.
+- **`--ldpc`** — soft-decision LDPC (the **weak-signal** option). Much larger
+  coding gain against noise: it decodes far below the noise floor, especially at
+  a low `--symbol-rate`. Larger signal (rate 1/2). bpsk only.
 
 ```bash
+# Reed-Solomon
 ./target/release/openham tx -o output.wav -t "Hello World" -c S56SPZ -m bpsk --fec
-./target/release/openham rx -i output.wav -m bpsk     # decodes with or without --fec
+./target/release/openham rx -i output.wav -m bpsk     # decodes with or without FEC
+
+# LDPC weak-signal
+./target/release/openham tx -o weak.wav -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --ldpc
+./target/release/openham rx -i weak.wav -m bpsk
 ```
+
+**Decoding below the noise floor.** BPSK at a low baud already gets large
+matched-filter processing gain (~26 dB at 125 baud / 48 kHz), so plain BPSK
+decodes well below 0 dB channel SNR; adding `--ldpc` extends the reach several dB
+further. Measured example (plain vs `--ldpc`, single-tone AWGN):
+
+```bash
+# Plain BPSK fails from about -19 dB down; --ldpc still decodes to about -24 dB.
+./target/release/openham tx -o s.wav -t "CQ DE S56SPZ K" -c S56SPZ -m bpsk --padding 0 --ldpc --snr-db -22
+./target/release/openham rx -i s.wav -m bpsk
+```
+
+(`--snr-db` accepts negative values. Use `--padding 0` when measuring SNR so the
+silence padding does not dilute the noise calibration.)
 
 ### Generating noisy test signals (`--snr-db`)
 
