@@ -147,9 +147,20 @@ impl BpskDemodulator {
     /// the resulting angle. A 180° ambiguity remains (squaring loses the sign);
     /// the framing layer's inversion-tolerant sync search resolves it.
     fn recover_bits(&self, samples: &[Complex]) -> (Vec<u8>, SignalQuality) {
+        let (bits, _soft, q) = self.recover_bits_soft(samples);
+        (bits, q)
+    }
+
+    /// Like [`Self::recover_bits`] but also returns a per-bit **soft** value: the
+    /// normalized correlation projection for each symbol (same sign convention as
+    /// the hard bit — positive projection decides bit 1). Its magnitude is a
+    /// confidence, suitable as an LLR for a soft-decision decoder (note the sign:
+    /// a soft-decision code that treats positive LLR as bit 0 wants the negated
+    /// value). Clean symbols land near ±1.
+    fn recover_bits_soft(&self, samples: &[Complex]) -> (Vec<u8>, Vec<f32>, SignalQuality) {
         let sps = self.config.samples_per_symbol() as usize;
         if sps == 0 || samples.len() < sps {
-            return (Vec::new(), SignalQuality::default());
+            return (Vec::new(), Vec::new(), SignalQuality::default());
         }
         let omega = 2.0 * PI * self.config.carrier_frequency / self.config.sample_rate;
 
@@ -268,6 +279,27 @@ impl BpskDemodulator {
             (t0_const, bits_const, evm_const, 0.0)
         };
 
+        // Soft per-bit values: the carrier-corrected projection of each symbol,
+        // normalized by the mean strong-symbol amplitude so clean bits land near
+        // ±1. Sign matches the hard decision (positive => bit 1).
+        let amp = {
+            let (mut sum, mut n) = (0.0f64, 0usize);
+            for (i, s) in &strong {
+                let p = theta0 + inc * *i as f64;
+                sum += (s.real * p.cos() + s.imag * p.sin()).abs();
+                n += 1;
+            }
+            if n > 0 && sum > 0.0 { sum / n as f64 } else { 1.0 }
+        };
+        let soft: Vec<f32> = best_syms
+            .iter()
+            .enumerate()
+            .map(|(k, s)| {
+                let p = theta0 + inc * k as f64;
+                ((s.real * p.cos() + s.imag * p.sin()) / amp) as f32
+            })
+            .collect();
+
         let quality = if !strong.is_empty() {
             SignalQuality {
                 // EVM^2 ~ 1/SNR for a 2-D constellation, so SNR(dB) = -20log10(EVM).
@@ -281,7 +313,13 @@ impl BpskDemodulator {
             SignalQuality::default()
         };
 
-        (bits, quality)
+        (bits, soft, quality)
+    }
+
+    /// Recover per-bit soft values (carrier-corrected, normalized projections)
+    /// for a soft-decision decoder, alongside the hard bits and signal quality.
+    pub fn recover_soft(&self, samples: &[Complex]) -> (Vec<u8>, Vec<f32>, SignalQuality) {
+        self.recover_bits_soft(samples)
     }
 }
 
