@@ -154,6 +154,17 @@ gl="$($OPENHAM_BIN rx -i "$TMP/weakl.wav" -m bpsk 2>/dev/null | sed -nE 's/^  (.
     || bad "weak-signal contrast at -22 dB (plain: '$gp', ldpc: '$gl')"
 
 # =============================================================================
+section "Digital voice (Codec2)"
+$OPENHAM_BIN generate -o "$TMP/speech.wav" -s sine --frequency 300 -d 1 --sample-rate 8000 >/dev/null 2>&1
+$OPENHAM_BIN tx -o "$TMP/vtx.wav" --voice-in "$TMP/speech.wav" -c S56SPZ -m bpsk >/dev/null 2>&1
+$OPENHAM_BIN rx -i "$TMP/vtx.wav" -m bpsk --voice-out "$TMP/vrx.wav" >/dev/null 2>&1
+if [ -f "$TMP/vrx.wav" ] && [ "$(filesize "$TMP/vrx.wav")" -gt 1000 ]; then
+    ok "codec2 voice tx/rx over bpsk"
+else
+    bad "codec2 voice tx/rx over bpsk (no output WAV)"
+fi
+
+# =============================================================================
 section "Live acquisition (transmission starts mid-stream)"
 if [ "$HAVE_PY" -eq 1 ]; then
     AMSG="CQ DE S56SPZ LIVE K"

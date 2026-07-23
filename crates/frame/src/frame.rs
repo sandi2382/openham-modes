@@ -186,6 +186,8 @@ pub mod frame_types {
     pub const KEEPALIVE: u8 = 0x03;
     pub const ACK: u8 = 0x04;
     pub const NACK: u8 = 0x05;
+    /// Codec2-compressed digital voice payload.
+    pub const VOICE: u8 = 0x06;
 }
 
 /// Frame flag constants

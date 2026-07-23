@@ -18,7 +18,7 @@ pub use error::{CodecError, Result};
 pub mod prelude {
     pub use crate::{
         text::{TextCodec, HuffmanCodec},
-        voice::{VoiceCodec, OpusCodec},
+        voice::{VoiceCodec, Codec2Voice, PcmCodec},
         cw::{CwGenerator, CwConfig, MorseElement},
         voice_announce::VoiceAnnouncer,
         audio_utils::{AudioWriter, AudioFormat, AudioFormatInfo},

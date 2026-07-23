@@ -96,7 +96,13 @@ pub struct TransmitConfig {
     /// Input file to transmit
     #[arg(short, long)]
     pub file: Option<PathBuf>,
-    
+
+    /// Digital voice: input speech WAV to Codec2-encode and transmit (any sample
+    /// rate; resampled to 8 kHz mono). Overrides --text/--file. Decode with
+    /// `rx --voice-out`.
+    #[arg(long)]
+    pub voice_in: Option<PathBuf>,
+
     /// Station callsign
     #[arg(short, long, default_value = "NOCALL")]
     pub callsign: String,
@@ -206,7 +212,12 @@ pub struct ReceiveConfig {
     /// Output text file (optional)
     #[arg(short, long)]
     pub output: Option<PathBuf>,
-    
+
+    /// Digital voice: write decoded Codec2 speech to this WAV (8 kHz mono). Only
+    /// voice frames are written here.
+    #[arg(long)]
+    pub voice_out: Option<PathBuf>,
+
     /// Modulation scheme to decode (or "auto" for detection)
     #[arg(short, long, default_value = "auto")]
     pub modulation: String,
@@ -516,15 +527,34 @@ impl TransmissionCoordinator {
         self.generate_announcements()?;
         all_samples.extend_from_slice(&self.announcement_samples);
         
-        // 2. Get and encode input data
-        let text = self.get_input_text()?;
-        info!("Transmitting: {} characters", text.len());
-        
-        let encoded_data = self.encode_text(&text)?;
-        debug!("Encoded to {} bytes using {:?}", encoded_data.len(), self.config.encoding);
-        
-        // 3. Build frames with optional fragmentation
-        let frames = self.build_frames(&encoded_data)?;
+        // 2. Get and encode input data, then build frames.
+        let frames = if let Some(ref voice_path) = self.config.voice_in {
+            // Digital voice: Codec2-compress the input speech into one VOICE frame.
+            let speech = read_speech_wav(voice_path)?;
+            let mut codec = Codec2Voice::mode_3200();
+            let encoded = codec
+                .encode(&speech)
+                .map_err(|e| anyhow::anyhow!("Codec2 encoding failed: {}", e))?;
+            info!(
+                "Codec2: {} speech samples -> {} bytes ({} bps)",
+                speech.len(),
+                encoded.len(),
+                codec.bit_rate()
+            );
+            if encoded.len() > u16::MAX as usize {
+                anyhow::bail!(
+                    "voice clip too long for one frame ({} bytes); use a shorter clip",
+                    encoded.len()
+                );
+            }
+            vec![Frame::new(openham_frame::frame::frame_types::VOICE, 0, encoded, 0)]
+        } else {
+            let text = self.get_input_text()?;
+            info!("Transmitting: {} characters", text.len());
+            let encoded_data = self.encode_text(&text)?;
+            debug!("Encoded to {} bytes using {:?}", encoded_data.len(), self.config.encoding);
+            self.build_frames(&encoded_data)?
+        };
         info!("Created {} frame(s)", frames.len());
         
         // 4. Modulate each frame, wrapped with a preamble + sync word so a live
@@ -916,17 +946,26 @@ impl ReceptionCoordinator {
                         }
                     } else {
                         for frame in frames {
-                            let text = Self::decode_payload(
-                                &frame.payload,
-                                frame.header.frame_type,
-                                encoding,
-                            )?;
+                            // Voice frames carry Codec2 bytes, not text; keep the
+                            // raw payload so the caller can decode it to audio.
+                            let is_voice = frame.header.frame_type
+                                == openham_frame::frame::frame_types::VOICE;
+                            let text = if is_voice {
+                                format!("[voice: {} bytes Codec2]", frame.payload.len())
+                            } else {
+                                Self::decode_payload(
+                                    &frame.payload,
+                                    frame.header.frame_type,
+                                    encoding,
+                                )?
+                            };
                             let quality = demodulator.signal_quality();
                             messages.push(DecodedMessage {
                                 modulation: name.clone(),
                                 text,
                                 frame_type: frame.header.frame_type,
                                 sequence: frame.header.sequence,
+                                raw_payload: frame.payload,
                                 signal_quality: quality,
                                 timestamp: std::time::SystemTime::now(),
                             });
@@ -1012,6 +1051,8 @@ pub struct DecodedMessage {
     pub text: String,
     pub frame_type: u8,
     pub sequence: u16,
+    /// Raw frame payload (Codec2 bytes for voice frames, else the encoded text).
+    pub raw_payload: Vec<u8>,
     pub signal_quality: SignalQuality,
     pub timestamp: std::time::SystemTime,
 }
@@ -1105,6 +1146,70 @@ fn read_wav_file(path: &PathBuf) -> Result<Vec<Complex>> {
     Ok(samples.into_iter()
         .map(|s| Complex::new(s as f64 / 32767.0, 0.0))
         .collect())
+}
+
+/// Linear-interpolation resampler from `from` Hz to `to` Hz.
+fn resample_linear(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || input.is_empty() {
+        return input.to_vec();
+    }
+    let ratio = to as f64 / from as f64;
+    let out_len = ((input.len() as f64) * ratio) as usize;
+    let mut out = Vec::with_capacity(out_len);
+    for i in 0..out_len {
+        let src = i as f64 / ratio;
+        let i0 = src.floor() as usize;
+        let frac = (src - i0 as f64) as f32;
+        let s0 = input.get(i0).copied().unwrap_or(0.0);
+        let s1 = input.get(i0 + 1).copied().unwrap_or(s0);
+        out.push(s0 + (s1 - s0) * frac);
+    }
+    out
+}
+
+/// Read a speech WAV (any sample rate / channel count) as 8 kHz mono f32 in
+/// [-1, 1] — the format Codec2 expects.
+fn read_speech_wav(path: &PathBuf) -> Result<Vec<f32>> {
+    let mut reader = hound::WavReader::open(path)
+        .with_context(|| format!("Failed to open voice WAV: {:?}", path))?;
+    let spec = reader.spec();
+    let ch = spec.channels.max(1) as usize;
+    let raw: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Int => {
+            let max = ((1i64 << (spec.bits_per_sample - 1)) - 1) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 / max).unwrap_or(0.0))
+                .collect()
+        }
+        hound::SampleFormat::Float => {
+            reader.samples::<f32>().map(|s| s.unwrap_or(0.0)).collect()
+        }
+    };
+    // Downmix to mono.
+    let mono: Vec<f32> = if ch <= 1 {
+        raw
+    } else {
+        raw.chunks(ch).map(|c| c.iter().sum::<f32>() / ch as f32).collect()
+    };
+    Ok(resample_linear(&mono, spec.sample_rate, 8000))
+}
+
+/// Write 8 kHz mono speech samples as a 16-bit WAV.
+fn write_speech_wav(samples: &[f32], path: &PathBuf) -> Result<()> {
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: 8000,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(path, spec)
+        .with_context(|| format!("Failed to create voice WAV: {:?}", path))?;
+    for &s in samples {
+        writer.write_sample((s.clamp(-1.0, 1.0) * 32767.0) as i16)?;
+    }
+    writer.finalize()?;
+    Ok(())
 }
 
 /// Generate test signals
@@ -1346,6 +1451,30 @@ fn main() -> Result<()> {
                     std::fs::write(output, all_text)?;
                     println!("✓ Decoded text written to {:?}", output);
                 }
+
+                // Codec2-decode any voice frames to a speech WAV.
+                if let Some(ref voice_out) = config.voice_out {
+                    let voice_type = openham_frame::frame::frame_types::VOICE;
+                    let mut speech: Vec<f32> = Vec::new();
+                    let mut codec = Codec2Voice::mode_3200();
+                    for m in messages.iter().filter(|m| m.frame_type == voice_type) {
+                        match codec.decode(&m.raw_payload) {
+                            Ok(s) => speech.extend(s),
+                            Err(e) => warn!("Codec2 decode failed: {}", e),
+                        }
+                    }
+                    if speech.is_empty() {
+                        println!("No voice frames to write to {:?}", voice_out);
+                    } else {
+                        write_speech_wav(&speech, voice_out)?;
+                        println!(
+                            "✓ Decoded {} voice samples ({:.1} s) written to {:?}",
+                            speech.len(),
+                            speech.len() as f64 / 8000.0,
+                            voice_out
+                        );
+                    }
+                }
             }
         },
         
@@ -1359,6 +1488,7 @@ fn main() -> Result<()> {
             let rx_config = ReceiveConfig {
                 input: std::path::PathBuf::from("live"),
                 output: None,
+                voice_out: None,
                 modulation: config.modulation.clone(),
                 encoding: config.encoding,
                 sample_rate: config.sample_rate,

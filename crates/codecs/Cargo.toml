@@ -8,6 +8,7 @@ homepage.workspace = true
 description = "Text and voice codecs for OpenHam digital modes"
 
 [dependencies]
+codec2 = "0.3.1"
 openham-core = { path = "../core" }
 openham-frame = { path = "../frame" }
 serde.workspace = true
