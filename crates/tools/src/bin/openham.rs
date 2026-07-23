@@ -19,6 +19,11 @@ use openham_modem::prelude::*;
 use openham_frame::prelude::*;
 use openham_codecs::prelude::*;
 
+/// Waterfall per-byte sweep duration (seconds). Each byte is a 32-step frequency
+/// sweep; the receiver correlates against all 256 templates, so keep it short
+/// enough to decode in reasonable time while staying a slow "visual" mode.
+const WATERFALL_SWEEP_SECS: f64 = 0.1;
+
 /// OpenHam unified digital modes tool
 #[derive(Parser)]
 #[command(name = "openham")]
@@ -476,8 +481,7 @@ impl TransmissionCoordinator {
                 Box::new(OfdmModulator::new(mod_config, ofdm_config)?)
             },
             ModulationType::Ofdm128 => {
-                // Use the 64-carrier config for now until we implement 128
-                let ofdm_config = OfdmConfig::amateur_radio_64();
+                let ofdm_config = OfdmConfig::robust_128();
                 Box::new(OfdmModulator::new(mod_config, ofdm_config)?)
             },
             ModulationType::Chaos => {
@@ -492,7 +496,7 @@ impl TransmissionCoordinator {
                 Box::new(RotatingConstellationModulator::new(mod_config, 15.0))
             },
             ModulationType::Waterfall => {
-                Box::new(WaterfallModulator::new(mod_config, 500.0, 2.0))
+                Box::new(WaterfallModulator::new(mod_config, 500.0, WATERFALL_SWEEP_SECS))
             },
         };
         
@@ -831,18 +835,27 @@ impl ReceptionCoordinator {
                     let ofdm_config = OfdmConfig::amateur_radio_64();
                     Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
                 },
-                // These modes can be transmitted but their demodulators do not
-                // yet decode reliably (ofdm128 reuses the 64-carrier config and the
-                // experimental modes are unfinished), so they are intentionally not
-                // wired into receive.
-                "ofdm128" | "chaos" | "freq-hop"
-                | "rotating" | "waterfall" => anyhow::bail!(
-                    "'{}' is transmit-only for now — its receiver is not reliable yet. \
-                     Decode with -m bpsk or -m fsk (most robust), or -m afsk/psk4/psk8/ofdm64.",
-                    config.modulation
-                ),
+                // Experimental encoders (must match the transmitter's parameters).
+                "chaos" => {
+                    Box::new(ChaosDemodulator::new(mod_config, ChaosConfig::default()))
+                },
+                "freq-hop" => {
+                    let hop_frequencies = vec![1000.0, 1200.0, 1400.0, 1600.0, 1800.0, 2000.0];
+                    Box::new(FrequencyHoppingDemodulator::new(mod_config, hop_frequencies, 0.1))
+                },
+                "rotating" => {
+                    Box::new(RotatingConstellationDemodulator::new(mod_config, 15.0))
+                },
+                "waterfall" => {
+                    Box::new(WaterfallDemodulator::new(mod_config, 500.0, WATERFALL_SWEEP_SECS))
+                },
+                "ofdm128" => {
+                    let ofdm_config = OfdmConfig::robust_128();
+                    Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
+                },
                 _ => anyhow::bail!(
-                    "Unsupported modulation: '{}'. Try one of: bpsk, fsk, afsk, psk4, psk8, ofdm64, or auto.",
+                    "Unsupported modulation: '{}'. Try one of: bpsk, fsk, afsk, psk4, psk8, \
+                     qam16, qam64, ofdm64, ofdm128, chaos, freq-hop, rotating, waterfall, or auto.",
                     config.modulation
                 ),
             };

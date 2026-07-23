@@ -16,7 +16,9 @@ cd "$ROOT"
 OPENHAM_BIN="./target/release/openham"
 
 # Modes that round-trip end-to-end (file-aligned).
-WORK_MODES="bpsk fsk afsk psk4 psk8 qam16 qam64 ofdm64"
+WORK_MODES="bpsk fsk afsk psk4 psk8 qam16 qam64 ofdm64 ofdm128"
+# Experimental encoders that also round-trip (checked separately, lighter).
+EXPERIMENTAL_MODES="chaos freq-hop rotating waterfall"
 # Modes that also acquire a frame starting at an arbitrary offset (live audio).
 LIVE_MODES="bpsk fsk afsk ofdm64"
 
@@ -107,6 +109,13 @@ for mode in $WORK_MODES; do
 done
 
 # =============================================================================
+section "Experimental encoders (round-trip)"
+for mode in $EXPERIMENTAL_MODES; do
+    got="$(roundtrip "$mode" ascii "$MSG")"
+    [ "$got" = "$MSG" ] && ok "$mode round-trip" || bad "$mode round-trip (got: '$got')"
+done
+
+# =============================================================================
 section "Sample-rate variation (96 kHz)"
 for mode in $WORK_MODES; do
     if $OPENHAM_BIN tx -o "$TMP/sr.wav" -t "$MSG" -c S56SPZ -m "$mode" --encoding huffman --sample-rate 96000 >/dev/null 2>&1; then
@@ -174,10 +183,10 @@ $OPENHAM_BIN rx -i "$TMP/nope.wav" -m bpsk >/dev/null 2>&1 \
     && bad "missing input rejected" || ok "missing input rejected"
 $OPENHAM_BIN tx -o "$TMP/x.wav" -t "x" -c S56SPZ -m notamode >/dev/null 2>&1 \
     && bad "invalid modulation rejected" || ok "invalid modulation rejected"
-# Transmit-only modes report a clear "transmit-only" message on rx (not generic).
+# An unknown mode on rx is rejected with a helpful message (all real modes decode).
 $OPENHAM_BIN tx -o "$TMP/to.wav" -t "x" -c S56SPZ -m bpsk >/dev/null 2>&1
-$OPENHAM_BIN rx -i "$TMP/to.wav" -m ofdm128 2>&1 | grep -qi "transmit-only" \
-    && ok "ofdm128 rx reports transmit-only" || bad "ofdm128 rx transmit-only message missing"
+$OPENHAM_BIN rx -i "$TMP/to.wav" -m notamode 2>&1 | grep -qi "Unsupported modulation" \
+    && ok "unknown rx mode rejected with hint" || bad "unknown rx mode message missing"
 
 # =============================================================================
 section "Soundcard (smoke — no audio hardware required)"

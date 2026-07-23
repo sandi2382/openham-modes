@@ -25,8 +25,10 @@ pub mod prelude {
         qam::{QamModulator, QamDemodulator, QamConfig},
         ofdm::{OfdmModulator, OfdmDemodulator, OfdmConfig},
         experimental::{
-            ChaosModulator, RotatingConstellationModulator,
-            FrequencyHoppingModulator, WaterfallModulator,
+            ChaosModulator, ChaosDemodulator,
+            RotatingConstellationModulator, RotatingConstellationDemodulator,
+            FrequencyHoppingModulator, FrequencyHoppingDemodulator,
+            WaterfallModulator, WaterfallDemodulator,
             MultiToneConfig, ChaosConfig,
         },
         common::{BitDemodulator, Modulator, Demodulator, ModulationConfig, SignalQuality},

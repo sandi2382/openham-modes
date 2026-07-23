@@ -60,54 +60,35 @@ impl OfdmConfig {
         }
     }
     
-    /// Create a robust OFDM configuration with more pilots
+    /// Create a 128-point OFDM configuration (twice the subcarriers of the 64
+    /// mode). Same real-signal structure as [`Self::amateur_radio_64`]: data and
+    /// pilots live only on the positive-frequency bins (1..N/2-1) and are mirrored
+    /// to the negative frequencies when modulating.
     pub fn robust_128() -> Self {
         let fft_size = 128;
         let cp_length = 32; // 25% cyclic prefix
-        
-        // More conservative data carrier allocation
+
+        // Positive-frequency bins 1..63 only; avoid DC (0) and Nyquist (64).
+        // Every 10th carrier is a pilot.
         let mut data_carriers = Vec::new();
-        for i in 1..53 {
-            if i % 7 != 0 { // Every 7th carrier is pilot
-                data_carriers.push(i);
-            }
-        }
-        for i in 75..127 {
-            if i % 7 != 0 {
-                data_carriers.push(i);
-            }
-        }
-        
-        // Regular pilot spacing
         let mut pilot_carriers = Vec::new();
         let mut pilot_symbols = Vec::new();
-        for i in 1..53 {
-            if i % 7 == 0 {
+        for i in 1..64 {
+            if i % 10 == 0 {
                 pilot_carriers.push(i);
-                pilot_symbols.push(if (i / 7) % 2 == 0 {
+                pilot_symbols.push(if (i / 10) % 2 == 0 {
                     Complex::new(1.0, 0.0)
                 } else {
                     Complex::new(-1.0, 0.0)
                 });
+            } else {
+                data_carriers.push(i);
             }
         }
-        for i in 75..127 {
-            if i % 7 == 0 {
-                pilot_carriers.push(i);
-                pilot_symbols.push(if (i / 7) % 2 == 0 {
-                    Complex::new(1.0, 0.0)
-                } else {
-                    Complex::new(-1.0, 0.0)
-                });
-            }
-        }
-        
-        // Null carriers
-        let mut null_carriers = vec![0]; // DC
-        for i in 53..75 { // Guard band
-            null_carriers.push(i);
-        }
-        
+
+        // Null carriers: DC and Nyquist.
+        let null_carriers = vec![0, 64];
+
         Self {
             fft_size,
             cp_length,
@@ -426,33 +407,6 @@ impl OfdmDemodulator {
         }
     }
     
-    /// Demodulate QPSK symbols to bits
-    fn demodulate_symbols(&self, symbols: &[Complex]) -> Vec<u8> {
-        let mut bits = Vec::new();
-        
-        for &symbol in symbols {
-            // Hard decision QPSK demodulation
-            let i_bit = if symbol.real > 0.0 { 0 } else { 1 };
-            let q_bit = if symbol.imag > 0.0 { 0 } else { 1 };
-            
-            bits.push(i_bit);
-            bits.push(q_bit);
-        }
-        
-        // Pack bits into bytes
-        let mut bytes = Vec::new();
-        for byte_bits in bits.chunks(8) {
-            let mut byte_val = 0u8;
-            for (i, &bit) in byte_bits.iter().enumerate() {
-                if bit != 0 {
-                    byte_val |= 1 << (7 - i);
-                }
-            }
-            bytes.push(byte_val);
-        }
-        
-        bytes
-    }
 }
 
 impl Demodulator for OfdmDemodulator {
@@ -462,8 +416,12 @@ impl Demodulator for OfdmDemodulator {
         // Add samples to buffer
         self.symbol_buffer.extend_from_slice(samples);
         
-        // Process complete OFDM symbols
+        // Process complete OFDM symbols. Bits are accumulated across symbols and
+        // packed into bytes only at the end: a symbol carries `2 * num_data_carriers`
+        // bits, which need not be a multiple of 8 (e.g. 57 carriers -> 114 bits),
+        // so packing per symbol would misalign every byte after the first symbol.
         let symbol_length = self.ofdm_config.symbol_length();
+        let mut all_bits: Vec<u8> = Vec::new();
         while self.symbol_buffer.len() >= symbol_length {
             // If not synchronized yet, scan for the first symbol start within buffer
             if !self.is_sync {
@@ -484,19 +442,10 @@ impl Demodulator for OfdmDemodulator {
                     break;
                 }
             }
-            // Fine timing within CP window on current symbol-length window
-            let mut best_off = 0usize;
-            let mut best_val = -1.0f64;
-            for off in 0..self.ofdm_config.cp_length.min(self.symbol_buffer.len().saturating_sub(symbol_length)+1) {
-                let v = self.cp_correlation_at(&self.symbol_buffer[..symbol_length + off], off);
-                if v > best_val { best_val = v; best_off = off; }
-            }
-
-            // Apply fine offset if available, then extract exactly one symbol
-            if best_off > 0 {
-                if self.symbol_buffer.len() < symbol_length + best_off { break; }
-                self.symbol_buffer.drain(..best_off);
-            }
+            // After the initial CP-correlation sync locates the first symbol
+            // boundary, symbols follow at a fixed stride. Re-searching fine timing
+            // every symbol accumulates drift (especially with the longer 128-point
+            // cyclic prefix), so extract at the locked stride instead.
             if self.symbol_buffer.len() < symbol_length { break; }
             let ofdm_symbol: Vec<Complex> = self.symbol_buffer[..symbol_length].to_vec();
             self.symbol_buffer.drain(..symbol_length);
@@ -524,17 +473,30 @@ impl Demodulator for OfdmDemodulator {
                 }
             }
             
-            // Demodulate symbols to bits
-            let symbol_bits = self.demodulate_symbols(&data_symbols);
-            output.extend(symbol_bits);
-            
+            // Hard-decision QPSK, accumulating raw bits (packed to bytes below).
+            for &s in &data_symbols {
+                all_bits.push(if s.real > 0.0 { 0 } else { 1 });
+                all_bits.push(if s.imag > 0.0 { 0 } else { 1 });
+            }
+
             // Update signal quality (simplified)
             let avg_power: f64 = data_symbols.iter().map(|s| s.norm_sqr()).sum::<f64>() / data_symbols.len() as f64;
             if avg_power > 0.0 {
                 self.signal_quality.snr_db = 10.0 * avg_power.log10();
             }
         }
-        
+
+        // Pack all accumulated bits into bytes, MSB first.
+        for chunk in all_bits.chunks(8) {
+            let mut byte = 0u8;
+            for (i, &bit) in chunk.iter().enumerate() {
+                if bit != 0 {
+                    byte |= 1 << (7 - i);
+                }
+            }
+            output.push(byte);
+        }
+
         Ok(())
     }
     
@@ -615,5 +577,32 @@ mod tests {
         
         // Should be multiple of symbol length
         assert_eq!(output.len() % modulator.samples_per_symbol(), 0);
+    }
+
+    fn ofdm_roundtrip_prefix(cfg_fn: fn() -> OfdmConfig) -> (Vec<u8>, Vec<u8>) {
+        let mc = ModulationConfig::new(48000.0, 1000.0, 1500.0).unwrap();
+        let data: Vec<u8> = (0..40).map(|i| (i * 7 + 1) as u8).collect();
+        let mut modu = OfdmModulator::new(mc.clone(), cfg_fn()).unwrap();
+        let mut sig = Vec::new();
+        modu.modulate(&data, &mut sig).unwrap();
+        let rx: Vec<Complex> = sig.iter().map(|s| Complex::new(s.real, 0.0)).collect();
+        let mut demod = OfdmDemodulator::new(mc, cfg_fn()).unwrap();
+        let mut out = Vec::new();
+        demod.demodulate(&rx, &mut out).unwrap();
+        // Compare only the length of the original data (demod may emit trailing).
+        let n = data.len().min(out.len());
+        (data[..n].to_vec(), out[..n].to_vec())
+    }
+
+    #[test]
+    fn ofdm64_modem_roundtrip() {
+        let (tx, rx) = ofdm_roundtrip_prefix(OfdmConfig::amateur_radio_64);
+        assert_eq!(tx, rx, "ofdm64 modem round-trip");
+    }
+
+    #[test]
+    fn ofdm128_modem_roundtrip() {
+        let (tx, rx) = ofdm_roundtrip_prefix(OfdmConfig::robust_128);
+        assert_eq!(tx, rx, "ofdm128 modem round-trip");
     }
 }
