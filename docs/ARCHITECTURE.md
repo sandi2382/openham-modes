@@ -39,6 +39,9 @@ measured** state of the code, not aspirational claims.
 ### Codecs Layer (crates/codecs)
 - **Text codecs**: `raw`, `huffman` (ham-radio-optimized canonical Huffman with
   Q-code/abbreviation tokens), `ascii`, `utf8` — all with exact round-trip.
+- **Voice codec**: `Codec2Voice` wraps the pure-Rust `codec2` crate (the FreeDV
+  ham speech codec, 1200–3200 bps at 8 kHz). `tx --voice-in` / `rx --voice-out`
+  carry digital voice as a VOICE-typed frame over any modem.
 - **Audio utilities**: CW/Morse generation (configurable WPM/tone), voice-ID WAV
   playback, and noise generation for squelch triggering.
 
@@ -84,7 +87,7 @@ measured** state of the code, not aspirational claims.
 
 ### ❌ Not implemented
 - Hardware/SDR integration beyond sound-card audio.
-- Voice codecs (Opus stub only).
+- Opus codec (Codec2 digital voice is implemented; Opus is not).
 - Plugin architecture (WASM), network protocols, GUI applications.
 - Python bindings (PyO3 crate present but disabled in the workspace).
 

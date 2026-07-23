@@ -185,6 +185,26 @@ Add calibrated AWGN to the output for testing robustness:
 `-o`/`--output` is optional when `--play` is given (and vice-versa); supply at
 least one.
 
+### Digital voice (Codec2)
+
+Transmit speech using the Codec2 low-bitrate voice codec (the one FreeDV uses).
+The input speech WAV is resampled to 8 kHz mono, Codec2-compressed (~3200 bps),
+framed, and modulated like any other payload. On receive, `--voice-out` writes
+the decoded speech to a WAV.
+
+```bash
+# Transmit a speech clip as digital voice over BPSK
+./target/release/openham tx -o voice.wav --voice-in speech.wav -c S56SPZ -m bpsk
+
+# Decode it back to audio
+./target/release/openham rx -i voice.wav -m bpsk --voice-out decoded.wav
+```
+
+`--voice-in` overrides `--text`/`--file`. Any modulation works, but bpsk/fsk are
+the robust choices. A clip must fit one frame (a few seconds at 3200 bps);
+Codec2 is lossy, so the decoded audio is intelligible speech, not a bit-exact
+copy.
+
 ## Receive from a file (`rx`)
 
 ```bash
