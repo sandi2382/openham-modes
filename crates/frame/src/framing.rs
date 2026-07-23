@@ -18,9 +18,13 @@
 
 use crate::frame::Frame;
 
-/// Preamble: alternating bits (`0x55 = 01010101`) give the demodulator a clean
-/// run to settle symbol timing and gain before the sync word arrives.
-pub const PREAMBLE: [u8; 4] = [0x55, 0x55, 0x55, 0x55];
+/// Preamble: `0x5A = 01011010` gives the demodulator a clean run to settle
+/// symbol timing and gain before the sync word arrives. Its two nibbles differ
+/// (`5` and `A`), so in a multi-bit-per-symbol mode (QAM/PSK) it produces
+/// *alternating* symbols rather than a single repeated one — a repeated symbol
+/// carries no timing information and gives a broad, ambiguous correlation, which
+/// is what a constant `0x55` preamble did to the QAM receiver.
+pub const PREAMBLE: [u8; 4] = [0x5A, 0x5A, 0x5A, 0x5A];
 
 /// Frame sync marker: the 32-bit CCSDS Attached Sync Marker, a standard frame
 /// sync pattern chosen for its strong autocorrelation in noise.

@@ -456,10 +456,10 @@ impl Demodulator for PskDemodulator {
         gardner.process(&bb, &mut syms)?;
 
         // Try multiple sampling offsets and pick the one with earliest preamble
-        // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
+        // Preamble (0x5A x4) + CCSDS sync word, matching openham_frame::framing.
         // The rotation search locks onto whichever constellation rotation makes
         // this known pattern appear, resolving the M-fold phase ambiguity.
-        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
+        let sync: [u8; 8] = [0x5A, 0x5A, 0x5A, 0x5A, 0x1A, 0xCF, 0xFC, 0x1D];
         let mut candidate_streams: Vec<Vec<u8>> = Vec::new();
         let mut best: Option<(usize, usize)> = None; // (offset, pos)
 
@@ -508,10 +508,10 @@ impl Demodulator for PskDemodulator {
                     test_bytes.push(byte);
                 }
                 // Look for sync pattern
-                // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
+                // Preamble (0x5A x4) + CCSDS sync word, matching openham_frame::framing.
         // The rotation search locks onto whichever constellation rotation makes
         // this known pattern appear, resolving the M-fold phase ambiguity.
-        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
+        let sync: [u8; 8] = [0x5A, 0x5A, 0x5A, 0x5A, 0x1A, 0xCF, 0xFC, 0x1D];
                 let mut pos_opt = None;
                 if test_bytes.len() >= sync.len() {
                     for pos in 0..=test_bytes.len() - sync.len() {

@@ -241,7 +241,17 @@ impl Modulator for QamModulator {
                 bit_stream.push((byte >> i) & 1);
             }
         }
-        
+
+        // Pad to a whole number of symbols. When bits_per_symbol does not divide
+        // the bit count (e.g. 64-QAM carries 6 bits/symbol), a partial final
+        // symbol would put its bits in the low positions while the decoder always
+        // emits a full symbol's bits — injecting a spurious leading bit that
+        // shifts and corrupts the last byte. Trailing zero padding keeps the final
+        // symbol full so the decoder stays byte-aligned.
+        while bit_stream.len() % bits_per_symbol != 0 {
+            bit_stream.push(0);
+        }
+
         // Process symbols
         for symbol_bits in bit_stream.chunks(bits_per_symbol) {
             // Pack bits into symbol value
@@ -367,6 +377,39 @@ impl QamDemodulator {
         )
     }
     
+    /// Map known bytes to their ideal constellation symbols (the same mapping the
+    /// modulator uses), for correlation-based acquisition against a known training
+    /// sequence. Only whole symbols are returned (a trailing partial symbol, when
+    /// bits_per_symbol does not divide the bit count, is dropped).
+    fn expected_symbols(&self, bytes: &[u8]) -> Vec<Complex> {
+        let bps = self.qam_config.qam_type.bits_per_symbol();
+        let bits_per_dim = (bps / 2) as u16;
+        let mask = (1u16 << bits_per_dim) - 1;
+        let mut bits: Vec<u8> = Vec::with_capacity(bytes.len() * 8);
+        for &b in bytes {
+            for i in (0..8).rev() {
+                bits.push((b >> i) & 1);
+            }
+        }
+        let mut out = Vec::new();
+        for chunk in bits.chunks(bps) {
+            if chunk.len() < bps {
+                break;
+            }
+            let mut v = 0u16;
+            for &bit in chunk {
+                v = (v << 1) | bit as u16;
+            }
+            let i_bits = v & mask;
+            let q_bits = (v >> bits_per_dim) & mask;
+            let i_m = if self.qam_config.gray_coding { QamModulator::bin_to_gray(i_bits) } else { i_bits };
+            let q_m = if self.qam_config.gray_coding { QamModulator::bin_to_gray(q_bits) } else { q_bits };
+            let gc = (q_m << bits_per_dim) | i_m;
+            out.push(self.qam_config.qam_type.map_bits_to_symbol(gc));
+        }
+        out
+    }
+
     /// Slice a symbol via nearest-neighbor search on precomputed constellation; returns binary bits and EVM
     fn slice_symbol(&self, symbol: Complex) -> (u16, f64, Complex) {
         let mut best_bits = 0u16;
@@ -428,76 +471,67 @@ impl Demodulator for QamDemodulator {
             bb.push(shaped);
         }
 
-        // Reference constellation RMS for AGC. QAM decisions depend on symbol
-        // AMPLITUDE (unlike constant-modulus PSK), so the received symbols must be
-        // scaled to the ideal constellation power before slicing.
-        let ref_rms = {
-            let s: f64 = self
-                .const_points_bin
-                .iter()
-                .map(|(p, _)| p.real * p.real + p.imag * p.imag)
-                .sum();
-            (s / self.const_points_bin.len().max(1) as f64).sqrt().max(1e-9)
-        };
-
-        // Joint symbol-timing + coarse-rotation acquisition. Gardner timing
-        // recovery derives its error signal from amplitude transitions, but the
-        // acquisition preamble (0x55 repeated) is a *constant* QAM symbol with
-        // none, so Gardner never locks. Instead, sample the matched-filter output
-        // at every candidate timing offset, AGC-normalize to the reference power,
-        // and keep the (offset, rotation) whose constellation fit is tightest.
+        // Correlation-based acquisition against the known training sequence
+        // (preamble + CCSDS sync word). Sliding the known *ideal* symbols over the
+        // matched-filter output, the correlation magnitude peaks at the correct
+        // symbol timing, its phase gives the carrier phase, and its magnitude gives
+        // the channel gain (AGC) — all three from the known symbols, robustly and
+        // independent of any blind statistics. The training must be *varied*: a
+        // repeated (constant) preamble symbol gives a broad, ambiguous correlation
+        // that a data region can falsely beat. The 0x5A preamble alternates
+        // symbols and the CCSDS sync word is distinctive, so together they give a
+        // sharp peak even for the dense constellations (which have few symbols per
+        // sync-word byte).
         let sps = samples_per_symbol.max(1);
-        // A fine rotation grid over a full turn: the square-QAM 90° ambiguity plus
-        // enough resolution to absorb residual carrier phase (the dense
-        // constellations are sensitive to it) before the decision-directed PLL
-        // takes over.
-        let n_rot = 48usize;
-        let rotations: Vec<f64> =
-            (0..n_rot).map(|r| 2.0 * std::f64::consts::PI * r as f64 / n_rot as f64).collect();
-        let mut syms: Vec<Complex> = Vec::new();
-        let mut best_rot: f64 = 0.0;
-        let mut best_metric = f64::INFINITY;
-        for offset in 0..sps {
-            let mut raw: Vec<Complex> = Vec::new();
-            let mut i = offset;
-            while i < bb.len() {
-                raw.push(bb[i]);
-                i += sps;
-            }
-            if raw.len() < 8 {
-                continue;
-            }
-            let rx_rms = {
-                let s: f64 = raw.iter().map(|c| c.real * c.real + c.imag * c.imag).sum();
-                (s / raw.len() as f64).sqrt().max(1e-9)
-            };
-            let scale = ref_rms / rx_rms;
-            for c in raw.iter_mut() {
-                c.real *= scale;
-                c.imag *= scale;
-            }
-            for &ang in &rotations {
-                let (rc, rs) = (ang.cos(), ang.sin());
-                let mut acc = 0.0;
-                let mut cnt = 0usize;
-                for c in raw.iter().take(128) {
-                    let rotated =
-                        Complex::new(c.real * rc - c.imag * rs, c.real * rs + c.imag * rc);
-                    let (_b, err, _d) = self.slice_symbol(rotated);
-                    acc += err;
-                    cnt += 1;
+        // Preamble (0x5A x4) + CCSDS sync word, matching openham_frame::framing.
+        let training = [0x5Au8, 0x5A, 0x5A, 0x5A, 0x1A, 0xCF, 0xFC, 0x1D];
+        let train_syms = self.expected_symbols(&training);
+        let tlen = train_syms.len();
+        let train_energy: f64 = train_syms
+            .iter()
+            .map(|s| s.real * s.real + s.imag * s.imag)
+            .sum::<f64>()
+            .max(1e-12);
+
+        let mut best_off = 0usize;
+        let mut best_mag = 0.0f64;
+        let mut best_phase = 0.0f64;
+        if tlen > 0 && bb.len() >= tlen * sps {
+            let last = bb.len() - (tlen - 1) * sps - 1;
+            for off in 0..=last {
+                let (mut cr, mut ci) = (0.0f64, 0.0f64);
+                for (j, t) in train_syms.iter().enumerate() {
+                    let s = bb[off + j * sps];
+                    // conj(t) * s
+                    cr += t.real * s.real + t.imag * s.imag;
+                    ci += t.real * s.imag - t.imag * s.real;
                 }
-                let metric = if cnt > 0 { acc / cnt as f64 } else { f64::INFINITY };
-                if metric < best_metric {
-                    best_metric = metric;
-                    best_rot = ang;
-                    syms = raw.clone();
+                let mag = cr * cr + ci * ci;
+                if mag > best_mag {
+                    best_mag = mag;
+                    best_off = off;
+                    best_phase = ci.atan2(cr);
                 }
             }
         }
+        // Channel gain from the correlation peak; scale received to ideal power.
+        let gain = best_mag.sqrt() / train_energy;
+        let scale = if gain > 1e-9 { 1.0 / gain } else { 1.0 };
+        // The decode de-rotates by this; correlation phase is the carrier phase.
+        let best_rot = -best_phase;
 
-        // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
-        let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
+        // Symbols from the training start onward, AGC-scaled to ideal power.
+        let mut syms: Vec<Complex> = Vec::new();
+        {
+            let mut i = best_off;
+            while i < bb.len() {
+                syms.push(Complex::new(bb[i].real * scale, bb[i].imag * scale));
+                i += sps;
+            }
+        }
+
+        // Preamble (0x5A x4) + CCSDS sync word, matching openham_frame::framing.
+        let sync: [u8; 8] = [0x5A, 0x5A, 0x5A, 0x5A, 0x1A, 0xCF, 0xFC, 0x1D];
         let mut candidate_streams: Vec<Vec<u8>> = Vec::new();
         let mut best: Option<(usize, usize)> = None;
 
@@ -507,7 +541,11 @@ impl Demodulator for QamDemodulator {
             let mut tmp_bytes: Vec<u8> = Vec::new();
             let rot = Complex::new(best_rot.cos(), best_rot.sin());
             let mut theta: f64 = 0.0;
-            let mu: f64 = 0.02;
+            // Gentle carrier tracking. Correlation acquisition already fixes the
+            // phase accurately, so the PLL only needs to follow slow drift; an
+            // aggressive step destabilizes the dense (qam64) constellation, where
+            // occasional boundary decisions inject large phase-error estimates.
+            let mu: f64 = 0.002;
             let mut i = 0;
             while i < syms.len() {
                 let shaped = syms[i];

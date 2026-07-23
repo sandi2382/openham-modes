@@ -280,15 +280,13 @@ fn acquisition_modes() -> Vec<(&'static str, MakeMod, MakeBitDemod)> {
     ]
 }
 
-/// Diagnostic (not a gate): the QAM demodulators still fail to lock the
-/// constellation rotation on a clean channel — the transmitted preamble `0x55`
-/// comes back as a consistently wrong byte (a rotation/mapping mismatch, not
-/// noise). This prints the first raw demod bytes vs. what was sent so the rework
-/// can be tracked. Run with:
-///   cargo test -p openham-tools --test end_to_end highorder_survey -- --ignored --nocapture
+/// QAM decodes through the framed pipeline (preamble + sync word + acquisition).
+/// The receiver locates the transmission by correlating against the known
+/// preamble + CCSDS sync symbols — which is why the preamble must be non-constant
+/// (`0x5A` alternates QAM symbols; a constant `0x55` gives a broad, ambiguous
+/// correlation). Guards qam16 and qam64 round-tripping a range of payloads.
 #[test]
-#[ignore]
-fn highorder_survey() {
+fn qam_framed_roundtrip() {
     let modes: Vec<Mode> = vec![
         Mode {
             name: "qam16",
@@ -301,21 +299,23 @@ fn highorder_survey() {
             make_demod: Box::new(|| Box::new(QamDemodulator::new(cfg(), QamConfig::qam64()).unwrap())),
         },
     ];
+    let long = vec![0x5Au8; 180];
+    let payloads: Vec<&[u8]> = vec![
+        b"A",
+        b"CQ",
+        b"CQ DE S56SPZ TEST 123 K QRZ 73",
+        b"\x00\x01\x02\x7f\x80\xfe\xff",
+        &long,
+    ];
     for m in &modes {
-        let payload = b"CQ DE S56SPZ TEST 123 K QRZ 73";
-        let ok = acquired(&cli_acquire(m, payload, 0), payload);
-        let frame = Frame::new(frame_types::DATA, 1, payload.to_vec(), frame_flags::NONE);
-        let framed = add_preamble_sync(&frame.to_bytes());
-        let sig = through_wav(&modulate(m, &framed));
-        let mut d = (m.make_demod)();
-        let mut bytes = Vec::new();
-        let _ = d.demodulate(&sig, &mut bytes);
-        let first_mismatch = framed.iter().zip(&bytes).position(|(a, b)| a != b);
-        let hex: String = bytes.iter().take(12).map(|b| format!("{b:02x} ")).collect();
-        let exp: String = framed.iter().take(12).map(|b| format!("{b:02x} ")).collect();
-        eprintln!("{:>6}  acquire:{}", m.name, if ok { "OK" } else { "FAIL" });
-        eprintln!("        raw[..12]: {hex}");
-        eprintln!("        exp[..12]: {exp}  (first mismatch @ {:?})", first_mismatch);
+        for p in &payloads {
+            assert!(
+                acquired(&cli_acquire(m, p, 0), p),
+                "{} failed to round-trip a {}-byte payload through the framed pipeline",
+                m.name,
+                p.len()
+            );
+        }
     }
 }
 

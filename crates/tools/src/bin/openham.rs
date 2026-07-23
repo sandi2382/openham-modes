@@ -819,18 +819,23 @@ impl ReceptionCoordinator {
                     let psk_config = PskConfig::psk8();
                     Box::new(PskDemodulator::new(mod_config, psk_config)?)
                 },
+                "qam16" => {
+                    let qam_config = QamConfig::qam16();
+                    Box::new(QamDemodulator::new(mod_config, qam_config)?)
+                },
+                "qam64" => {
+                    let qam_config = QamConfig::qam64();
+                    Box::new(QamDemodulator::new(mod_config, qam_config)?)
+                },
                 "ofdm64" => {
                     let ofdm_config = OfdmConfig::amateur_radio_64();
                     Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
                 },
                 // These modes can be transmitted but their demodulators do not
-                // yet decode reliably, so they are intentionally not wired into
-                // receive. qam16 now decodes many clean-channel messages (the
-                // offset-search + AGC front-end fixed the constant-preamble timing
-                // problem) but is still only ~60% reliable — its AGC is skewed by
-                // the trailing silence padding, needing a two-pass scale estimate.
-                // ofdm128 and the experimental modes are unfinished.
-                "qam16" | "qam64" | "ofdm128" | "chaos" | "freq-hop"
+                // yet decode reliably (ofdm128 reuses the 64-carrier config and the
+                // experimental modes are unfinished), so they are intentionally not
+                // wired into receive.
+                "ofdm128" | "chaos" | "freq-hop"
                 | "rotating" | "waterfall" => anyhow::bail!(
                     "'{}' is transmit-only for now — its receiver is not reliable yet. \
                      Decode with -m bpsk or -m fsk (most robust), or -m afsk/psk4/psk8/ofdm64.",
