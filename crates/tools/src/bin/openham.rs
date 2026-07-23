@@ -824,10 +824,12 @@ impl ReceptionCoordinator {
                     Box::new(OfdmDemodulator::new(mod_config, ofdm_config)?)
                 },
                 // These modes can be transmitted but their demodulators do not
-                // yet decode reliably (constellation-rotation lock is unfinished
-                // for the QAM/experimental constellations), so they are
-                // intentionally not wired into receive. Fail with a clear message
-                // rather than a generic "unsupported" so the user is not guessing.
+                // yet decode reliably, so they are intentionally not wired into
+                // receive. qam16 now decodes many clean-channel messages (the
+                // offset-search + AGC front-end fixed the constant-preamble timing
+                // problem) but is still only ~60% reliable — its AGC is skewed by
+                // the trailing silence padding, needing a two-pass scale estimate.
+                // ofdm128 and the experimental modes are unfinished.
                 "qam16" | "qam64" | "ofdm128" | "chaos" | "freq-hop"
                 | "rotating" | "waterfall" => anyhow::bail!(
                     "'{}' is transmit-only for now — its receiver is not reliable yet. \

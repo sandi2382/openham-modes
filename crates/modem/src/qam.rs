@@ -428,71 +428,83 @@ impl Demodulator for QamDemodulator {
             bb.push(shaped);
         }
 
-        // Perform Gardner timing recovery to get symbol-spaced sequence
-        let mut gardner = GardnerTimingRecovery::new(self.config.samples_per_symbol(), 0.01, 0.707);
+        // Reference constellation RMS for AGC. QAM decisions depend on symbol
+        // AMPLITUDE (unlike constant-modulus PSK), so the received symbols must be
+        // scaled to the ideal constellation power before slicing.
+        let ref_rms = {
+            let s: f64 = self
+                .const_points_bin
+                .iter()
+                .map(|(p, _)| p.real * p.real + p.imag * p.imag)
+                .sum();
+            (s / self.const_points_bin.len().max(1) as f64).sqrt().max(1e-9)
+        };
+
+        // Joint symbol-timing + coarse-rotation acquisition. Gardner timing
+        // recovery derives its error signal from amplitude transitions, but the
+        // acquisition preamble (0x55 repeated) is a *constant* QAM symbol with
+        // none, so Gardner never locks. Instead, sample the matched-filter output
+        // at every candidate timing offset, AGC-normalize to the reference power,
+        // and keep the (offset, rotation) whose constellation fit is tightest.
+        let sps = samples_per_symbol.max(1);
+        // A fine rotation grid over a full turn: the square-QAM 90° ambiguity plus
+        // enough resolution to absorb residual carrier phase (the dense
+        // constellations are sensitive to it) before the decision-directed PLL
+        // takes over.
+        let n_rot = 48usize;
+        let rotations: Vec<f64> =
+            (0..n_rot).map(|r| 2.0 * std::f64::consts::PI * r as f64 / n_rot as f64).collect();
         let mut syms: Vec<Complex> = Vec::new();
-        gardner.process(&bb, &mut syms)?;
+        let mut best_rot: f64 = 0.0;
+        let mut best_metric = f64::INFINITY;
+        for offset in 0..sps {
+            let mut raw: Vec<Complex> = Vec::new();
+            let mut i = offset;
+            while i < bb.len() {
+                raw.push(bb[i]);
+                i += sps;
+            }
+            if raw.len() < 8 {
+                continue;
+            }
+            let rx_rms = {
+                let s: f64 = raw.iter().map(|c| c.real * c.real + c.imag * c.imag).sum();
+                (s / raw.len() as f64).sqrt().max(1e-9)
+            };
+            let scale = ref_rms / rx_rms;
+            for c in raw.iter_mut() {
+                c.real *= scale;
+                c.imag *= scale;
+            }
+            for &ang in &rotations {
+                let (rc, rs) = (ang.cos(), ang.sin());
+                let mut acc = 0.0;
+                let mut cnt = 0usize;
+                for c in raw.iter().take(128) {
+                    let rotated =
+                        Complex::new(c.real * rc - c.imag * rs, c.real * rs + c.imag * rc);
+                    let (_b, err, _d) = self.slice_symbol(rotated);
+                    acc += err;
+                    cnt += 1;
+                }
+                let metric = if cnt > 0 { acc / cnt as f64 } else { f64::INFINITY };
+                if metric < best_metric {
+                    best_metric = metric;
+                    best_rot = ang;
+                    syms = raw.clone();
+                }
+            }
+        }
 
         // Preamble (0x55 x4) + CCSDS sync word, matching openham_frame::framing.
-        // The rotation search locks onto whichever constellation rotation makes
-        // this known pattern appear, resolving the phase ambiguity.
         let sync: [u8; 8] = [0x55, 0x55, 0x55, 0x55, 0x1A, 0xCF, 0xFC, 0x1D];
         let mut candidate_streams: Vec<Vec<u8>> = Vec::new();
         let mut best: Option<(usize, usize)> = None;
 
         for offset in 0..1 {
+            let _ = offset;
             let mut tmp_bits: Vec<u8> = Vec::new();
             let mut tmp_bytes: Vec<u8> = Vec::new();
-            // Determine a single global rotation to align constellation bytes for this offset
-            let m = 32; // denser rotation grid for QAM
-            let mut best_rot: f64 = 0.0;
-            let mut best_sync_pos: Option<usize> = None;
-            let mut best_evm = f64::INFINITY;
-            for r in 0..m {
-                let base = 2.0 * std::f64::consts::PI * (r as f64) / (m as f64);
-                let rot = Complex::new(base.cos(), base.sin());
-                let mut bits_try: Vec<u8> = Vec::new();
-                let mut bytes_try: Vec<u8> = Vec::new();
-                let mut i = 0;
-                let mut evm_acc = 0.0;
-                let mut cnt = 0usize;
-                while i < syms.len() && cnt < 256 {
-                    let shaped = syms[i];
-                    let rotated = Complex::new(
-                        shaped.real * rot.real - shaped.imag * rot.imag,
-                        shaped.real * rot.imag + shaped.imag * rot.real,
-                    );
-                    let (symbol_bits, err, _decided) = self.slice_symbol(rotated);
-                    evm_acc += err;
-                    cnt += 1;
-                    for k in (0..bits_per_symbol).rev() {
-                        let bit = (symbol_bits >> k) & 1;
-                        bits_try.push(bit as u8);
-                        if bits_try.len() == 8 {
-                            let mut byte = 0u8;
-                            for (j, &b) in bits_try.iter().enumerate() { if b != 0 { byte |= 1 << (7 - j); } }
-                            bytes_try.push(byte);
-                            bits_try.clear();
-                        }
-                    }
-                    i += 1;
-                }
-                if !bits_try.is_empty() {
-                    let mut byte = 0u8;
-                    for (j, &b) in bits_try.iter().enumerate() { if b != 0 { byte |= 1 << (7 - j); } }
-                    bytes_try.push(byte);
-                }
-                let mut pos_opt = None;
-                if bytes_try.len() >= sync.len() {
-                    for pos in 0..=bytes_try.len() - sync.len() { if &bytes_try[pos..pos+sync.len()] == sync { pos_opt = Some(pos); break; } }
-                }
-                let evm_avg = if cnt > 0 { evm_acc / cnt as f64 } else { f64::INFINITY };
-                match (best_sync_pos, pos_opt) {
-                    (None, Some(p)) => { best_sync_pos = Some(p); best_rot = base; best_evm = evm_avg; }
-                    (Some(bp), Some(p)) => { if p < bp { best_sync_pos = Some(p); best_rot = base; best_evm = evm_avg; } }
-                    _ => { if evm_avg < best_evm { best_rot = base; best_evm = evm_avg; } }
-                }
-            }
             let rot = Complex::new(best_rot.cos(), best_rot.sin());
             let mut theta: f64 = 0.0;
             let mu: f64 = 0.02;
