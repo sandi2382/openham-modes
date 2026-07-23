@@ -3,7 +3,7 @@
 //! AFSK is commonly used in amateur radio packet systems (like AX.25).
 //! It modulates digital data by shifting between two audio frequencies.
 
-use crate::{ModemError, Result};
+use crate::Result;
 use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality};
 use openham_core::buffer::Complex;
 use std::f64::consts::PI;

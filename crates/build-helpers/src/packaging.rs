@@ -26,10 +26,7 @@ pub fn create_release_package(target: &str, output_dir: &str) -> Result<()> {
         "docs/",
         "specs/",
         "specimen/",
-        "target/release/ohm-tx",
-        "target/release/ohm-rx", 
-        "target/release/ohm-analyze",
-        "target/release/ohm-synth",
+        "target/release/openham",
     ];
     
     println!("Package would include:");

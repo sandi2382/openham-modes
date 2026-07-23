@@ -4,7 +4,7 @@
 //! with constellation shaping and adaptive equalization.
 
 use crate::Result;
-use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality, PulseShaper, GardnerTimingRecovery};
+use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality, PulseShaper};
 use openham_core::buffer::Complex;
 use std::f64::consts::PI;
 

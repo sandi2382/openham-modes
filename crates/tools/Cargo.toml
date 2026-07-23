@@ -5,23 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-description = "CLI tools for OpenHam digital modes (tx, rx, analyze, synth)"
-
-[[bin]]
-name = "ohm-tx"
-path = "src/bin/tx.rs"
-
-[[bin]]
-name = "ohm-rx"
-path = "src/bin/rx.rs"
-
-[[bin]]
-name = "ohm-analyze"
-path = "src/bin/analyze.rs"
-
-[[bin]]
-name = "ohm-synth"
-path = "src/bin/synth.rs"
+description = "CLI tool for OpenHam digital modes (the unified `openham` binary)"
 
 [[bin]]
 name = "openham"

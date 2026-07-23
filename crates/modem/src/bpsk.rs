@@ -1,6 +1,6 @@
 //! Binary Phase Shift Keying (BPSK) implementation
 
-use crate::{ModemError, Result};
+use crate::Result;
 use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality, PulseShaper};
 use openham_core::buffer::Complex;
 use std::f64::consts::PI;
@@ -110,30 +110,6 @@ impl BpskDemodulator {
         })
     }
     
-    /// Demodulate to baseband
-    fn demodulate_to_baseband(&mut self, sample: Complex) -> Complex {
-        let omega = 2.0 * PI * self.config.carrier_frequency / self.config.sample_rate;
-        let phase = omega * self.sample_counter;
-        
-        self.sample_counter += 1.0;
-        
-        // Local oscillator for demodulation (note: conjugate for downmixing)
-        let lo = Complex::new(phase.cos(), -phase.sin());
-        
-        // Mix down to baseband
-        Complex::new(
-            sample.real * lo.real - sample.imag * lo.imag,
-            sample.real * lo.imag + sample.imag * lo.real,
-        )
-    }
-    
-    /// Detect synchronization (simplified)
-    fn detect_sync(&mut self, _sample: Complex) -> bool {
-        // TODO: Implement proper sync detection
-        // For now, assume always synchronized
-        self.is_sync = true;
-        true
-    }
 }
 
 impl BpskDemodulator {

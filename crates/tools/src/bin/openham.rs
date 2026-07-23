@@ -1578,10 +1578,64 @@ fn main() -> Result<()> {
             }
         },
         
-        Commands::Analyze(_config) => {
-            println!("⚠ Signal analysis not yet implemented");
-            println!("This would provide spectrum analysis, waterfall plots, etc.");
-            // TODO: Implement signal analysis
+        Commands::Analyze(config) => {
+            let samples = read_wav_file(&config.input)?;
+            let n = samples.len();
+            if n == 0 {
+                anyhow::bail!("empty or unreadable audio file: {:?}", config.input);
+            }
+            let fs = config.sample_rate;
+            let rms = (samples.iter().map(|s| s.real * s.real).sum::<f64>() / n as f64).sqrt();
+            let peak = samples.iter().map(|s| s.real.abs()).fold(0.0f64, f64::max);
+
+            // Dominant frequency: FFT the largest power-of-two window that fits.
+            let mut fft_n = 1usize;
+            while fft_n * 2 <= config.fft_size.min(n) {
+                fft_n *= 2;
+            }
+            let (dominant_hz, snr_hint) = if fft_n >= 4 {
+                use openham_core::fft::{FftConfig, FftProcessor};
+                let mut fftp = FftProcessor::new(FftConfig::new(fft_n, fs)?)?;
+                // Hann window to reduce leakage.
+                let windowed: Vec<Complex> = samples[..fft_n]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, s)| {
+                        let w = 0.5 - 0.5 * (2.0 * std::f64::consts::PI * i as f64 / fft_n as f64).cos();
+                        Complex::new(s.real * w, 0.0)
+                    })
+                    .collect();
+                let mut spectrum = vec![Complex::new(0.0, 0.0); fft_n];
+                fftp.fft(&windowed, &mut spectrum)?;
+                let mags: Vec<f64> = spectrum[1..fft_n / 2].iter().map(|c| c.magnitude()).collect();
+                let (peak_bin, peak_mag) = mags
+                    .iter()
+                    .enumerate()
+                    .fold((0usize, 0.0f64), |(bi, bm), (i, &m)| if m > bm { (i, m) } else { (bi, bm) });
+                let mean_mag = mags.iter().sum::<f64>() / mags.len().max(1) as f64;
+                let freq = (peak_bin + 1) as f64 * fs / fft_n as f64;
+                let ratio_db = if mean_mag > 0.0 { 20.0 * (peak_mag / mean_mag).log10() } else { 0.0 };
+                (Some(freq), Some(ratio_db))
+            } else {
+                (None, None)
+            };
+
+            println!("Signal analysis: {:?}", config.input);
+            println!("  Samples:          {n} ({:.3} s @ {:.0} Hz)", n as f64 / fs, fs);
+            println!("  RMS level:        {rms:.4}  ({:.1} dBFS)", 20.0 * rms.max(1e-9).log10());
+            println!("  Peak amplitude:   {peak:.4}");
+            if let (Some(f), Some(db)) = (dominant_hz, snr_hint) {
+                println!("  Dominant tone:    {f:.1} Hz  ({db:.1} dB above spectral mean)");
+            }
+
+            if let Some(ref out) = config.output {
+                let report = format!(
+                    "file: {:?}\nsamples: {n}\nduration_s: {:.3}\nsample_rate_hz: {fs}\nrms: {rms:.6}\npeak: {peak:.6}\ndominant_hz: {}\n",
+                    config.input, n as f64 / fs, dominant_hz.map(|f| format!("{f:.1}")).unwrap_or_else(|| "n/a".into())
+                );
+                std::fs::write(out, report)?;
+                println!("✓ Analysis written to {:?}", out);
+            }
         },
         
         Commands::Generate(config) => {

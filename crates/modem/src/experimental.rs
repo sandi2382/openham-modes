@@ -3,7 +3,7 @@
 //! This module contains experimental encoding schemes that map bits into
 //! tones, symbols, or waveforms in non-standard ways for special applications.
 
-use crate::{ModemError, Result};
+use crate::Result;
 use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality};
 use openham_core::buffer::Complex;
 use std::f64::consts::PI;

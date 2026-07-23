@@ -1,6 +1,6 @@
 //! Frequency Shift Keying (FSK) implementation
 
-use crate::{ModemError, Result};
+use crate::Result;
 use crate::common::{Modulator, Demodulator, ModulationConfig, SignalQuality};
 use openham_core::buffer::Complex;
 use std::f64::consts::PI;
