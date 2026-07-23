@@ -18,10 +18,13 @@ flate2 = "1.0"
 
 # Error correction (Reed-Solomon over GF(256))
 reed-solomon.workspace = true
+labrador-ldpc = "1.2.1"
 
 [dev-dependencies]
 quickcheck.workspace = true
 quickcheck_macros.workspace = true
+rand.workspace = true
+rand_distr.workspace = true
 
 [features]
 default = ["std"]

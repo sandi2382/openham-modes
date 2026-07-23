@@ -6,6 +6,7 @@
 pub mod frame;
 pub mod framing;
 pub mod fec;
+pub mod ldpc;
 pub mod interleave;
 pub mod multimedia;
 pub mod error;
@@ -18,6 +19,7 @@ pub mod prelude {
         frame::{Frame, FrameBuilder, FrameHeader},
         framing::{add_preamble_sync, bits_to_bytes, bytes_to_bits, Acquisition, PREAMBLE, SYNC_WORD},
         fec::{rs_decode, rs_encode, FecEncoder, FecDecoder, ReedSolomon, Convolutional, DEFAULT_ECC},
+        ldpc::{ldpc_decode_hard, ldpc_decode_soft, ldpc_encode, ldpc_encoded_len, LDPCCode},
         interleave::{Interleaver, BlockInterleaver, ConvolutionalInterleaver},
         multimedia::{
             MultimediaHeader, MultimediaFrame, MediaType, CompressionType,
