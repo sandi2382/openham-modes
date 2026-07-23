@@ -207,17 +207,16 @@ Recommended preamble sequence:
 
 ## Current Status
 
-### ✅ Working
+### ✅ Working — all modes decode (RX + TX)
 - **BPSK, FSK**: robust, recommended (including live mid-stream acquisition).
-- **AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64**: decode clean files; fragile/marginal
-  under noise (QAM is high-throughput and needs good SNR).
+- **AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64, OFDM128**: decode clean files;
+  fragile/marginal under noise (QAM is high-throughput and needs good SNR).
+- **Experimental encoders** (chaos, freq-hop, rotating, waterfall): decode on a
+  clean channel; research-grade.
 - **Text codecs**: raw/huffman/ascii/utf8, exact round-trip.
 - **FEC**: whole-frame Reed-Solomon (`--fec`) and soft-decision LDPC (`--ldpc`),
   transparent auto-detect.
 - **CLI tool**: tx/rx/listen/generate/info.
-
-### ⚠️ Transmit-only / experimental (RX not implemented yet)
-- **OFDM128** and research modes.
 
 ## Usage Examples
 

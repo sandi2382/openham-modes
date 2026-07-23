@@ -20,18 +20,19 @@ measured** state of the code, not aspirational claims.
   BPSK BER-vs-theory reference.
 
 ### Modem Layer (crates/modem)
-- **Working modulation schemes** (decode end-to-end):
+- **Modulation schemes** — all decode end-to-end (RX + TX):
   - BPSK — coherent, with carrier phase recovery (squaring) and carrier
     **frequency-offset** tracking; the most robust mode.
   - FSK — non-coherent mark/space energy detection.
   - AFSK — Bell-202 (1200/2200 Hz); decodes on a clean path, marginal over-air.
-  - PSK4 (QPSK), PSK8 (8-PSK), QAM16, QAM64, and OFDM64 — decode clean files,
-    fragile under noise. PSK/QAM acquire by correlating the received signal
-    against the known preamble + sync symbols (timing, carrier phase, and AGC in
-    one step). QAM is high-throughput and needs good SNR.
-- **Transmit-only / experimental** (modulate but RX not implemented yet):
-  - OFDM128 (reuses the 64-carrier config) and the research modes (chaos,
-    freq-hop, rotating, waterfall).
+  - PSK4 (QPSK), PSK8 (8-PSK), QAM16, QAM64 — decode clean files, fragile under
+    noise. PSK/QAM acquire by correlating the received signal against the known
+    preamble + sync symbols (timing, carrier phase, and AGC in one step).
+  - OFDM64 / OFDM128 — multi-carrier with pilot equalization; higher throughput.
+  - Experimental encoders: **chaos** (logistic-map spread spectrum), **freq-hop**
+    (FSK on a known hopping carrier), **rotating** (16-QAM with a data-driven
+    rotation the receiver tracks), **waterfall** (each byte a distinct frequency
+    sweep, matched against 256 templates). Clean-channel only.
 - **Signal quality** (`SignalQuality`): EVM for the constellation modes,
   energy-discrimination SNR for the frequency modes.
 
@@ -72,16 +73,14 @@ measured** state of the code, not aspirational claims.
 ### ✅ Working and tested
 - BPSK and FSK — robust, including live mid-stream acquisition; recommended for
   on-air use.
-- AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64 — decode clean files; fragile or
-  marginal under noise/over-air.
+- AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64, OFDM128 — decode clean files; fragile
+  or marginal under noise/over-air.
+- Experimental encoders (chaos, freq-hop, rotating, waterfall) — decode on a
+  clean channel; research-grade.
 - Text codecs (raw/huffman/ascii/utf8) with exact round-trip.
-- Whole-frame Reed-Solomon FEC with transparent auto-detect.
+- Reed-Solomon and soft-decision LDPC FEC, both transparent auto-detect.
 - Channel-simulation + BER/FER metrics backbone; CLI round-trips, live
   acquisition, and sound-card smoke paths covered by `test_openham.sh`.
-
-### ⚠️ Experimental / transmit-only
-- OFDM128 — transmit only; RX not implemented (reuses the 64-carrier config).
-- Research modes (chaos, freq-hop, rotating, waterfall).
 
 ### ❌ Not implemented
 - Hardware/SDR integration beyond sound-card audio.

@@ -41,12 +41,16 @@ speaker→microphone or radio path.
 | `qam16` (16-QAM)   | ✅ | ⚠️ fragile | Decodes clean files; higher throughput, needs good SNR. Correlation acquisition against the preamble+sync. |
 | `qam64` (64-QAM)   | ✅ | ⚠️ fragile | Decodes clean files; highest throughput, needs the best SNR (dense constellation). |
 | `ofdm64`           | ✅ | ⚠️ fragile | 64-subcarrier OFDM; decodes clean files, loses frames under noise. |
-| `ofdm128`          | ❌ | ❌ | Transmit only; RX not implemented (reuses the 64-carrier config). |
-| `chaos`, `freq-hop`, `rotating`, `waterfall` | ❌ | ❌ | Research/experimental; transmit only. |
+| `ofdm128`          | ✅ | ⚠️ fragile | 128-subcarrier OFDM; higher throughput, decodes clean files. |
+| `chaos`            | ✅ | ⚠️ experimental | Chaotic spread spectrum (logistic-map spreading); decodes clean files. |
+| `freq-hop`         | ✅ | ⚠️ experimental | FSK on a known frequency-hopping carrier; decodes clean files. |
+| `rotating`         | ✅ | ⚠️ experimental | 16-QAM with a data-driven constellation rotation; decodes clean files. |
+| `waterfall`        | ✅ | ⚠️ experimental | Each byte is a distinct frequency sweep; slow "visual" mode, decodes clean files. |
 
-For practical contacts, use **bpsk** (first choice) or **fsk**. The other
-decoding modes (afsk, psk4, psk8, qam16, qam64, ofdm64) work on a clean channel
-but are fragile under noise — use them when you have a strong signal.
+All modes now decode (RX + TX). For practical contacts, use **bpsk** (first
+choice) or **fsk** — they are the only ones robust over-air. Everything else
+works on a clean channel but is fragile under noise; use those when you have a
+strong signal or are experimenting.
 
 ## Quick start
 
