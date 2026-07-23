@@ -45,6 +45,8 @@ length.
 | **afsk**  | ~25 dB | Works only on a clean band; degrades fast below ~20 dB. |
 | **psk4**  | not robust | Decodes clean but fails under even mild noise. |
 | **psk8**  | not robust | Decodes clean files (framed pipeline); denser constellation, fails under mild noise. |
+| **qam16** | not robust | Decodes clean files; higher throughput, needs good SNR. |
+| **qam64** | not robust | Decodes clean files; highest throughput, needs the best SNR (dense constellation). |
 | **ofdm64**| not robust | Decodes clean but loses ~⅓ of frames at 25 dB. |
 
 These are **raw-channel figures without FEC**. Two FEC options (both

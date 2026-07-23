@@ -7,9 +7,10 @@ OpenHam Text Mode v1 (ohm.text.v1) is a simple, robust text communication mode f
 ## Design Goals
 
 - **Robust modulation**: BPSK and FSK are the robust, recommended carriers;
-  AFSK, PSK4, and OFDM64 are also supported
+  AFSK, PSK4, PSK8, QAM16, QAM64, and OFDM64 are also supported
 - **Efficient text encoding**: ham-radio-optimized Huffman compression
-- **Optional FEC**: whole-frame Reed-Solomon, auto-detected on receive
+- **Optional FEC**: whole-frame Reed-Solomon (`--fec`) or soft-decision LDPC
+  (`--ldpc`, weak-signal), auto-detected on receive
 - **Amateur radio compliance**: no encryption, clear station identification
 - **Simple implementation**: straightforward to implement and decode
 
@@ -18,7 +19,7 @@ OpenHam Text Mode v1 (ohm.text.v1) is a simple, robust text communication mode f
 ### Modulation Schemes
 
 Robust and recommended: **BPSK** (best) and **FSK**. Also supported but less
-robust: **AFSK**, **PSK4** (QPSK), **PSK8** (8-PSK), **OFDM64**. See
+robust: **AFSK**, **PSK4** (QPSK), **PSK8** (8-PSK), **QAM16**, **QAM64**, **OFDM64**. See
 [../docs/signal-quality.md](../docs/signal-quality.md) for measured noise
 behaviour and [../USAGE.md](../USAGE.md) for the full mode-status table.
 
@@ -50,11 +51,16 @@ behaviour and [../USAGE.md](../USAGE.md) for the full mode-status table.
 
 #### Preamble + Sync Word
 ```text
-Preamble:  0x55 0x55 0x55 0x55     (bit timing)
+Preamble:  0x5A 0x5A 0x5A 0x5A     (bit + symbol timing)
 Sync word: 0x1A 0xCF 0xFC 0x1D     (CCSDS, frame start)
 ```
-- **Bit synchronization**: alternating `0x55` preamble.
-- **Frame start**: the CCSDS sync word `0x1A 0xCF 0xFC 0x1D`.
+- **Timing**: the `0x5A` preamble. Its two nibbles differ, so it alternates
+  symbols in the multi-bit-per-symbol modes (PSK/QAM) as well as toggling bits —
+  a *constant* preamble symbol would carry no timing information and give a
+  broad, ambiguous correlation.
+- **Frame start**: the CCSDS sync word `0x1A 0xCF 0xFC 0x1D`. The coherent PSK/QAM
+  receivers correlate against the known preamble + sync symbols to recover symbol
+  timing, carrier phase, and gain (AGC) in one step.
 
 #### Frame Format
 ```text
@@ -164,7 +170,7 @@ pub struct OhmTextV1 {
 ### Test Coverage
 
 The test suite (`cargo test --workspace` plus `test_openham.sh`) covers:
-- Clean round-trip for the decoding modes (BPSK, FSK, AFSK, PSK4, OFDM64)
+- Clean round-trip for the decoding modes (BPSK, FSK, AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64)
   across all text codecs (raw/huffman/ascii/utf8).
 - Round-trip **under noise** with deterministic seeds, and BER/FER-vs-SNR
   sweeps with a BPSK-vs-theory reference.
@@ -203,13 +209,15 @@ Recommended preamble sequence:
 
 ### ✅ Working
 - **BPSK, FSK**: robust, recommended (including live mid-stream acquisition).
-- **AFSK, PSK4, PSK8, OFDM64**: decode clean files; fragile/marginal under noise.
+- **AFSK, PSK4, PSK8, QAM16, QAM64, OFDM64**: decode clean files; fragile/marginal
+  under noise (QAM is high-throughput and needs good SNR).
 - **Text codecs**: raw/huffman/ascii/utf8, exact round-trip.
-- **FEC**: whole-frame Reed-Solomon, transparent auto-detect.
+- **FEC**: whole-frame Reed-Solomon (`--fec`) and soft-decision LDPC (`--ldpc`),
+  transparent auto-detect.
 - **CLI tool**: tx/rx/listen/generate/info.
 
-### ⚠️ Transmit-only / experimental (RX not reliable yet)
-- **QAM16/QAM64**, **OFDM128**, and research modes.
+### ⚠️ Transmit-only / experimental (RX not implemented yet)
+- **OFDM128** and research modes.
 
 ## Usage Examples
 

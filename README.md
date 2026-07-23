@@ -25,10 +25,9 @@ This is experimental, pre-1.0 software. Honest, measured mode status:
 - **BPSK** — robust, recommended (best over-air). Coherent, with carrier phase
   and frequency-offset recovery; acquires a transmission mid-stream.
 - **FSK** — robust, recommended. Non-coherent mark/space energy detection.
-- **AFSK / PSK4 / PSK8 / OFDM64** — decode clean files; fragile or marginal
-  under noise / over-air.
-- **QAM16 / QAM64 / OFDM128 / research modes** — transmit only; receive is not
-  reliable yet.
+- **AFSK / PSK4 / PSK8 / QAM16 / QAM64 / OFDM64** — decode clean files; fragile
+  or marginal under noise / over-air (QAM is high-throughput and needs good SNR).
+- **OFDM128 / research modes** — transmit only; receive is not implemented yet.
 
 Build and run:
 

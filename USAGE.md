@@ -4,8 +4,9 @@
 
 OpenHam is an experimental digital-modes library for amateur radio. It provides
 several modulation schemes (BPSK, FSK, AFSK, PSK, QAM, OFDM and a few research
-modes), text codecs, optional Reed-Solomon forward error correction, CW/voice
-identification preambles, WAV file I/O, and live sound-card transmit/receive.
+modes), text codecs, optional forward error correction (Reed-Solomon and
+soft-decision LDPC), CW/voice identification preambles, WAV file I/O, and live
+sound-card transmit/receive.
 
 Everything is driven by a single `openham` binary with subcommands.
 
@@ -37,12 +38,15 @@ speaker→microphone or radio path.
 | `afsk`             | ✅ | ⚠️ marginal | Bell-202 1200/2200 Hz. Decodes on a clean path; over-air the speaker/mic frequency response biases tone energy. |
 | `psk4` (QPSK)      | ✅ | ⚠️ fragile | Decodes clean files; sensitive to noise. |
 | `psk8` (8-PSK)     | ✅ | ⚠️ fragile | Decodes clean files via the framed pipeline; sensitive to noise. Needs the preamble to lock its 8-fold phase. |
+| `qam16` (16-QAM)   | ✅ | ⚠️ fragile | Decodes clean files; higher throughput, needs good SNR. Correlation acquisition against the preamble+sync. |
+| `qam64` (64-QAM)   | ✅ | ⚠️ fragile | Decodes clean files; highest throughput, needs the best SNR (dense constellation). |
 | `ofdm64`           | ✅ | ⚠️ fragile | 64-subcarrier OFDM; decodes clean files, loses frames under noise. |
-| `qam16`, `qam64`   | ❌ | ❌ | Transmit only; RX constellation-rotation lock not working yet. |
-| `ofdm128`          | ❌ | ❌ | Transmit only; RX not working yet. |
+| `ofdm128`          | ❌ | ❌ | Transmit only; RX not implemented (reuses the 64-carrier config). |
 | `chaos`, `freq-hop`, `rotating`, `waterfall` | ❌ | ❌ | Research/experimental; transmit only. |
 
-For practical contacts, use **bpsk** (first choice) or **fsk**.
+For practical contacts, use **bpsk** (first choice) or **fsk**. The other
+decoding modes (afsk, psk4, psk8, qam16, qam64, ofdm64) work on a clean channel
+but are fragile under noise — use them when you have a strong signal.
 
 ## Quick start
 
@@ -246,7 +250,7 @@ Signal types: `sine`, `noise`, `test-pattern`, `sweep`, `morse`, `two-tone`,
 A transmission is framed as:
 
 ```
-| Preamble (0x55 0x55 0x55 0x55) | Sync word (0x1A 0xCF 0xFC 0x1D) | Frame |
+| Preamble (0x5A 0x5A 0x5A 0x5A) | Sync word (0x1A 0xCF 0xFC 0x1D) | Frame |
 ```
 
 - The **preamble** provides bit timing; the **sync word** (CCSDS) marks the
@@ -317,7 +321,7 @@ Use `--help` on any subcommand for the authoritative, current list:
 - **Nothing decodes** — confirm `-m` and `--encoding` match the transmitter, or
   use `-m auto`. Check the SNR/EVM line; weak signals may need `--fec`.
 - **A mode "doesn't work"** — check the mode-status table above; only
-  bpsk/fsk/afsk/psk4/ofdm64 decode, and only bpsk/fsk are robust over-air.
+  bpsk/fsk/afsk/psk4/psk8/qam16/qam64/ofdm64 decode, and only bpsk/fsk are robust over-air.
 - **No audio on `listen`/`--play`** — run `listen --list-devices`, pick the right
   device with `--input`/`--device`, and check OS audio routing.
 

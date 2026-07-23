@@ -49,8 +49,9 @@ audio_specs:
   channels: 1
   format: "WAV"
 
-sync_pattern: [0x55, 0x55, 0x55, 0x55, 0xAA, 0xAA, 0x7E, 0x7E]
-sync_description: "HDLC-like sync with bit alignment tolerance"
+preamble: [0x5A, 0x5A, 0x5A, 0x5A]
+sync_word: [0x1A, 0xCF, 0xFC, 0x1D]
+sync_description: "0x5A preamble (alternates PSK/QAM symbols for timing) + CCSDS Attached Sync Marker; correlated at every bit offset with <=4-error tolerance"
 
 features:
   - "CW preambles"
